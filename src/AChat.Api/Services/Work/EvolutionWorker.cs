@@ -1,3 +1,4 @@
+using Allm.Output;
 using AChat.Core;
 using AChat.Core.Interfaces;
 using AChat.Core.Models;
@@ -200,8 +201,8 @@ public sealed class EvolutionHandler : IWorkHandler
         // the traits get what is left, in chunks (oldest first) when they do not fit.
         var maxChars = _config.GetValue("Turn:MaxTraitChars", 200);
         var maxInput = _config.GetValue("Evolution:MaxInputTokens", 4000);
-        var fixedTokens = PromptAssembly.EstimateTokens(SystemPrompt)
-            + PromptAssembly.EstimateTokens(BuildBrief(bot.CorePersona, directives, [], maxChars, 99, 99));
+        var fixedTokens = TokenEstimate.Count(SystemPrompt)
+            + TokenEstimate.Count(BuildBrief(bot.CorePersona, directives, [], maxChars, 99, 99));
         var available = maxInput - fixedTokens;
         if (available < 64)
         {
@@ -227,7 +228,7 @@ public sealed class EvolutionHandler : IWorkHandler
         };
 
         var texts = active.Select(t => Clipped(t.Text, run.ClipChars)).ToList();
-        var chunks = TokenLimits.Chunk(texts, t => PromptAssembly.EstimateTokens(t), available);
+        var chunks = TokenLimits.Chunk(texts, t => TokenEstimate.Count(t), available);
 
         // ── Run the chunks; all must succeed before anything is written ────────
         var merged = new List<string>();
@@ -300,7 +301,7 @@ public sealed class EvolutionHandler : IWorkHandler
     }
 
     private static bool Fits(List<string> items, int available) =>
-        items.Sum(t => PromptAssembly.EstimateTokens(t) + 2) <= available;
+        items.Sum(t => TokenEstimate.Count(t) + 2) <= available;
 
     private async Task<CallResult> CallAsync(Run run, List<string> chunk, (int Min, int Max) range, CancellationToken ct)
     {

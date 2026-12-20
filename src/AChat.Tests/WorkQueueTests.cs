@@ -322,7 +322,9 @@ public class WorkQueueTests
             Db.SaveChanges();
         }
 
-        public ChatService Service(FakeLlmServer? model = null)
+        public ChatService Service(FakeLlmServer? model = null) => Service(ScriptedLlm.Factory(model ?? Model));
+
+        public ChatService Service(ILlmProviderFactory factory)
         {
             var config = new ConfigurationBuilder().AddInMemoryCollection(
                 new Dictionary<string, string?>
@@ -336,7 +338,7 @@ public class WorkQueueTests
                     ["Chat:BudgetHistoryPercent"] = "50",
                 }).Build();
             return new ChatService(
-                Db, ScriptedLlm.Factory(model ?? Model), new FakeKeys(),
+                Db, factory, new FakeKeys(),
                 MemoryRetriever.FromConfiguration(config), config,
                 NullLogger<ChatService>.Instance);
         }
@@ -409,6 +411,70 @@ public class WorkQueueTests
         var assistant = await f.Db.Messages.LastAsync();
         Assert.Equal(MessageRole.Assistant, assistant.Role);
         Assert.False(assistant.IsComplete);
+    }
+
+    /// <summary>Yields the given chunks, then cancels (a Stop) or drops the connection.</summary>
+    private sealed class CutOffModel(CancellationTokenSource? stop, params LlmStreamChunk[] chunks) : ILlmProviderFactory, ILlmChatClient
+    {
+        public LlmEndpoint Endpoint => throw new NotSupportedException();
+        public ILlmChatClient CreateChatClient(LlmPresetConfig config) => this;
+        public ILlmEmbeddingClient CreateEmbeddingClient(LlmPresetConfig config) => new ScriptedEmbeddings();
+        public ILlmModelLister CreateModelLister(LlmPresetConfig config) => throw new NotSupportedException();
+        public Task<LlmResponse> CompleteAsync(LlmRequest request, CancellationToken ct = default) => throw new NotSupportedException();
+
+        public async IAsyncEnumerable<LlmStreamChunk> StreamAsync(LlmRequest request,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
+        {
+            await Task.Yield();
+            foreach (var chunk in chunks) yield return chunk;
+            stop?.Cancel();
+            ct.ThrowIfCancellationRequested();
+            throw new LlmException(LlmErrorKind.Unreachable, "connection dropped");
+        }
+
+        private sealed class ScriptedEmbeddings : ILlmEmbeddingClient
+        {
+            public LlmEndpoint Endpoint => throw new NotSupportedException();
+            public Task<EmbeddingResponse> EmbedAsync(EmbeddingRequest request, CancellationToken ct = default) => throw new NotSupportedException();
+        }
+    }
+
+    private static readonly LlmStreamChunk Finish = new() { FinishReason = LlmFinishReason.Stop, RawFinishReason = "stop" };
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Losing_only_the_tail_after_the_model_finished_counts_as_completed(bool stopped)
+    {
+        var f = new ChatFixture();
+        var cts = new CancellationTokenSource();
+        var service = f.Service(new CutOffModel(stopped ? cts : null, new LlmStreamChunk { TextDelta = Reply }, Finish));
+
+        var result = await service.RunAsync(f.BotId, f.AdminId, "hi",
+            onStart: _ => Noop(), onContentDelta: _ => Noop(), onReasoningDelta: _ => Noop(), cts.Token);
+
+        Assert.False(result.Canceled);
+        Assert.False(result.Failed);
+        Assert.Equal(Reply, result.AssistantContent);
+        Assert.True((await f.Db.Messages.OrderBy(m => m.Id).LastAsync()).IsComplete);
+        var log = await f.Db.LlmInteractions.SingleAsync();
+        Assert.False(log.Failed);
+        Assert.Equal("stop", log.FinishReason);
+    }
+
+    [Fact]
+    public async Task A_stop_after_the_model_went_on_writing_is_still_a_stop()
+    {
+        var f = new ChatFixture();
+        var cts = new CancellationTokenSource();
+        var service = f.Service(new CutOffModel(cts,
+            new LlmStreamChunk { TextDelta = "part1 " }, Finish, new LlmStreamChunk { TextDelta = "part2" }));
+
+        var result = await service.RunAsync(f.BotId, f.AdminId, "hi",
+            onStart: _ => Noop(), onContentDelta: _ => Noop(), onReasoningDelta: _ => Noop(), cts.Token);
+
+        Assert.True(result.Canceled);
+        Assert.False((await f.Db.Messages.OrderBy(m => m.Id).LastAsync()).IsComplete);
     }
 
     [Fact]

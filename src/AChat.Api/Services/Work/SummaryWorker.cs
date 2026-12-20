@@ -1,3 +1,4 @@
+using Allm.Output;
 using AChat.Core;
 using AChat.Core.Interfaces;
 using AChat.Core.Models;
@@ -48,7 +49,7 @@ public sealed class SummaryProducer : IWorkProducer
                 .Select(m => m.Content)
                 .ToListAsync(ct);
             if (tail.Count < 2) continue;
-            if (tail.Sum(PromptAssembly.EstimateTokens) <= threshold) continue;
+            if (tail.Sum(t => TokenEstimate.Count(t)) <= threshold) continue;
 
             // A preset that cannot generate is a configuration state, not a failure.
             var canGenerate = await db.Bots
@@ -128,7 +129,7 @@ public sealed class SummaryHandler : IWorkHandler
             .OrderBy(m => m.Id)
             .ToListAsync(ct);
         var threshold = _config.GetValue("Chat:SummaryTailTokens", 800);
-        if (tail.Count < 2 || tail.Sum(m => PromptAssembly.EstimateTokens(m.Content)) <= threshold)
+        if (tail.Count < 2 || tail.Sum(m => TokenEstimate.Count(m.Content)) <= threshold)
             return WorkOutcome.Ok;
 
         return await SummariseAsync(db, conversation, bot, summary, tail, ct);
@@ -167,8 +168,8 @@ public sealed class SummaryHandler : IWorkHandler
         while (remaining.Count > 0 && steps < maxSteps)
         {
             var previous = summary?.Content is { Length: > 0 } txt ? txt : NoSummary;
-            var fixedTokens = PromptAssembly.EstimateTokens(system)
-                + PromptAssembly.EstimateTokens(BuildUserPrompt(previous, "", target));
+            var fixedTokens = TokenEstimate.Count(system)
+                + TokenEstimate.Count(BuildUserPrompt(previous, "", target));
             var available = maxInput - fixedTokens;
             if (available < 64)
             {
@@ -182,7 +183,7 @@ public sealed class SummaryHandler : IWorkHandler
             // One message larger than the whole budget is clipped (its start is kept) rather than
             // blocking the summary forever.
             var clipChars = Math.Max(400, available * 3);
-            var chunk = TokenLimits.Chunk(remaining, m => PromptAssembly.EstimateTokens(Line(m, clipChars)), available)[0];
+            var chunk = TokenLimits.Chunk(remaining, m => TokenEstimate.Count(Line(m, clipChars)), available)[0];
             if (stepCap is { } cap && chunk.Count > cap) chunk = chunk.Take(cap).ToList();
 
             var transcript = string.Join("\n", chunk.Select(m => Line(m, clipChars)));
@@ -212,7 +213,7 @@ public sealed class SummaryHandler : IWorkHandler
             }
             summary.Content = res.Summary;
             summary.CoversUpToMessageId = chunk.Max(m => m.Id);
-            summary.TokenCount = PromptAssembly.EstimateTokens(res.Summary);
+            summary.TokenCount = TokenEstimate.Count(res.Summary);
             summary.UpdatedAt = DateTime.UtcNow;
             await db.SaveChangesAsync(ct);
             steps++;

@@ -323,7 +323,8 @@ carries the detail. Transient failures are retried with backoff (§4.5).
 Bots never talk to a provider directly. Every model call goes through
 [Allm](https://github.com/jncchds/ALLM), a library shared with abook and its siblings. Allm owns
 the wire formats, timeouts, retries, parameter fallback (a parameter the server refuses is dropped
-and the call repeated), reasoning extraction and error classification. AChat holds no provider
+and the call repeated), reasoning extraction, error classification, finding JSON in an answer and
+estimating tokens. AChat holds no provider
 code: **a missing feature belongs in Allm**, not here.
 
 `[DECIDED]` — `AChat.Core.Interfaces.ILlmProviderFactory` maps a preset to Allm clients:
@@ -368,7 +369,9 @@ provider's error body (capped at 2000 characters).
 - **Stop is explicit.** `StopAsync` cancels the in-flight call; the partial is persisted
   as an assistant message with `IsComplete = false`, and the interaction is logged as
   cancelled ("Stopped by the user."). If the model had already finished and only the tail
-  was cut off, the call is counted as **completed**, not stopped.
+  was cut off, the call is counted as **completed**, not stopped. Allm names the finish reason on a
+  chunk of its own (`LlmStreamChunk.FinishReason`) as soon as it is known; a stop or a dropped
+  connection after it costs only the token counts.
 
 ### 4.3 Reasoning models `[DECIDED — v1]`
 
@@ -548,7 +551,7 @@ Reasoning deltas (§4.3) are unaffected — they come on their own channel. On
 
 **Providers and robustness.** Request JSON mode / a JSON schema where the provider supports
 it (OpenAI-shaped `response_format`; Ollama `format`; Google `responseSchema`); otherwise
-rely on the prompt. Parsing is tolerant: strip code fences, accept a trailing comma. If the
+rely on the prompt. Parsing is tolerant (Allm's `JsonExtract`): code fences, prose around the object, a trailing comma. If the
 object is unparseable the turn is **not lost** — the raw text is shown as the reply (or the
 text recovered from a half-streamed `reply` field), no side effects are applied, and the
 interaction is flagged `EnvelopeInvalid` in the log. A truncated reply (`finish_reason=length`)

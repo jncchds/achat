@@ -1,3 +1,4 @@
+using Allm.Output;
 using AChat.Api.Auth;
 using AChat.Api.Services;
 using AChat.Core.Interfaces;
@@ -175,12 +176,6 @@ public class TemporalAssemblyTests
         Assert.Contains("RECENT-ANCHOR", block);   // the recent end survives
         Assert.DoesNotContain("OLD-", block);       // the ancient head is trimmed away
         Assert.Contains("…", block);
-    }
-
-    [Fact]
-    public void Token_estimate_is_chars_over_four()
-    {
-        Assert.Equal(200, PromptAssembly.EstimateTokens(new string('a', 800)));
     }
 
     [Fact]

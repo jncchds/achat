@@ -1,3 +1,4 @@
+using Allm.Output;
 using AChat.Api.Services;
 using AChat.Core.Interfaces;
 using AChat.Core.Models;
@@ -75,7 +76,7 @@ public class SummaryLimitsTests
                 Responder = r =>
                 {
                     var texts = r.Texts();
-                    var tokens = PromptAssembly.EstimateTokens(string.Join("\n", texts));
+                    var tokens = TokenEstimate.Count(string.Join("\n", texts));
                     var user = texts.Last();
                     var newPart = user[user.IndexOf("New messages since then", StringComparison.Ordinal)..];
                     var msgs = System.Text.RegularExpressions.Regex.Matches(newPart, @"(user|friend): msg(\d{3})")

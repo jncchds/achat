@@ -16,6 +16,9 @@
     stalled stream ends with an error instead of hanging.
   - Once a provider reports a spent daily quota, calls with that key and model stop for
     a while instead of repeating a request that can't succeed.
+  - A Stop, or a lost connection, just after the model finished no longer marks the
+    reply as stopped or failed, and its memories and trait changes are still saved.
+  - A reply or consolidation with text around its JSON is now understood.
 - **Building from source needs a GitHub token** with `read:packages` (README,
   *Quick start*). The Docker Hub image needs nothing.
 - `Microsoft.Bcl.Cryptography` raised to 10.0.16 (CVE-2026-128145).

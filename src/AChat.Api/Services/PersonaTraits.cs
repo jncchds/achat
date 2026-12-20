@@ -1,3 +1,4 @@
+using Allm.Output;
 using System.Text.Json;
 using AChat.Core.Models;
 using AChat.Infrastructure.Data;
@@ -151,33 +152,23 @@ public static class PersonaTraits
     /// <summary>A consolidation result must be a non-empty JSON array of non-blank strings (fence tolerated).</summary>
     public static List<string>? ParseConsolidation(string? raw, int maxItemChars)
     {
-        if (string.IsNullOrWhiteSpace(raw)) return null;
-        var s = raw.Trim();
-        if (s.StartsWith("```"))
+        if (!JsonExtract.TryParse(raw, out var doc)) return null;
+        using var _ = doc;
+        var root = doc.RootElement;
+        // Some models wrap the list in an object: {"traits": [...]}.
+        if (root.ValueKind == JsonValueKind.Object)
+            root = root.EnumerateObject().Select(p => p.Value).FirstOrDefault(v => v.ValueKind == JsonValueKind.Array);
+        if (root.ValueKind != JsonValueKind.Array) return null;
+
+        var result = new List<string>();
+        foreach (var el in root.EnumerateArray())
         {
-            var nl = s.IndexOf('\n');
-            if (nl >= 0) s = s[(nl + 1)..];
-            var end = s.LastIndexOf("```", StringComparison.Ordinal);
-            if (end >= 0) s = s[..end];
+            if (el.ValueKind != JsonValueKind.String) return null;
+            var t = Clip(el.GetString() ?? "", maxItemChars);
+            if (t.Length == 0) continue;
+            if (!result.Contains(t, StringComparer.OrdinalIgnoreCase)) result.Add(t);
         }
-        var start = s.IndexOf('[');
-        var last = s.LastIndexOf(']');
-        if (start < 0 || last < start) return null;
-        try
-        {
-            var arr = JsonSerializer.Deserialize<List<JsonElement>>(s[start..(last + 1)]);
-            if (arr is null) return null;
-            var result = new List<string>();
-            foreach (var el in arr)
-            {
-                if (el.ValueKind != JsonValueKind.String) return null;
-                var t = Clip(el.GetString() ?? "", maxItemChars);
-                if (t.Length == 0) continue;
-                if (!result.Contains(t, StringComparer.OrdinalIgnoreCase)) result.Add(t);
-            }
-            return result.Count > 0 ? result : null;
-        }
-        catch (JsonException) { return null; }
+        return result.Count > 0 ? result : null;
     }
 
     // ── database side ───────────────────────────────────────────────────────

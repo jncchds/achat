@@ -1,3 +1,4 @@
+using Allm.Output;
 using AChat.Api.Controllers;
 using AChat.Api.Dtos;
 using AChat.Api.Services;
@@ -26,16 +27,16 @@ public class ConsolidationLimitsTests
     public void Chunking_keeps_order_and_respects_the_budget()
     {
         var items = Enumerable.Range(1, 10).Select(i => new string('x', 40)).ToList(); // 10 tokens each + 2 overhead
-        var chunks = TokenLimits.Chunk(items, s => PromptAssembly.EstimateTokens(s), budgetTokens: 40);
+        var chunks = TokenLimits.Chunk(items, s => TokenEstimate.Count(s), budgetTokens: 40);
         Assert.Equal(10, chunks.Sum(c => c.Count));
         Assert.All(chunks, c => Assert.InRange(c.Count, 1, 3)); // 3 × 12 = 36 ≤ 40
         Assert.Equal(4, chunks.Count);
 
-        var one = TokenLimits.Chunk(items, s => PromptAssembly.EstimateTokens(s), budgetTokens: 10_000);
+        var one = TokenLimits.Chunk(items, s => TokenEstimate.Count(s), budgetTokens: 10_000);
         Assert.Single(one);
         Assert.Empty(TokenLimits.Chunk(items, s => 1, budgetTokens: 0));
         // an oversized item gets a chunk of its own instead of vanishing
-        var big = TokenLimits.Chunk(new[] { "a", new string('b', 4000), "c" }, s => PromptAssembly.EstimateTokens(s), 50);
+        var big = TokenLimits.Chunk(new[] { "a", new string('b', 4000), "c" }, s => TokenEstimate.Count(s), 50);
         Assert.Equal(3, big.Count);
     }
 
@@ -175,7 +176,7 @@ public class ConsolidationLimitsTests
                 Responder = r =>
                 {
                     var texts = r.Texts();
-                    var tokens = PromptAssembly.EstimateTokens(string.Join("\n", texts));
+                    var tokens = TokenEstimate.Count(string.Join("\n", texts));
                     Calls.Add((tokens, texts.Last().Split('\n').Count(l => l.StartsWith("- trait number"))));
                     return respond(texts, tokens);
                 },

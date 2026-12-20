@@ -1,3 +1,4 @@
+using Allm.Output;
 using AChat.Core.Models;
 using AChat.Core.Interfaces;
 
@@ -14,9 +15,6 @@ namespace AChat.Api.Services;
 /// </summary>
 public static class PromptAssembly
 {
-    /// <summary>Rough token estimate — chars/4 is the standard approximation without a tokenizer.</summary>
-    public static int EstimateTokens(string? s) => s is null ? 0 : (s.Length + 3) / 4;
-
     /// <summary>
     /// Truncates <paramref name="text"/> to about <paramref name="maxTokens"/> tokens.
     /// <paramref name="keepEnd"/> keeps the most recent end (summaries); otherwise the
@@ -326,7 +324,7 @@ public sealed class PromptBudget
             .ToList();
         foreach (var m in ordered)
         {
-            var tokens = PromptAssembly.EstimateTokens(m.Memory.Content) + 4; // + age prefix
+            var tokens = TokenEstimate.Count(m.Memory.Content) + 4; // + age prefix
             if (!m.Pinned && used + tokens > MemoryTokens) continue;
             used += tokens;
             result.Add(m);

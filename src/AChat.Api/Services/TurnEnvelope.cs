@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using Allm.Output;
 
 namespace AChat.Api.Services;
 
@@ -23,20 +24,15 @@ public sealed record TurnEnvelope(string Reply, bool MoodSet, string? Mood, bool
     public const int MaxMoodLength = 120;
 
     /// <summary>
-    /// Tolerant parse of the model's final text (§4.7): strips a code fence, accepts
-    /// trailing commas. On any failure the turn is not lost — the reply recovered
+    /// Tolerant parse of the model's final text (§4.7): Allm finds the JSON (code fence,
+    /// prose around it, trailing commas). On any failure the turn is not lost — the reply recovered
     /// by the streaming reader (or the raw text) is shown and no side effects apply.
     /// </summary>
     public static TurnEnvelope Parse(string raw, string? streamedReply = null)
     {
-        var json = StripFence(raw);
-        try
+        if (JsonExtract.TryParse(raw, out var doc))
         {
-            using var doc = JsonDocument.Parse(json, new JsonDocumentOptions
-            {
-                AllowTrailingCommas = true,
-                CommentHandling = JsonCommentHandling.Skip,
-            });
+            using var _ = doc;
             if (doc.RootElement.ValueKind == JsonValueKind.Object
                 && doc.RootElement.TryGetProperty("reply", out var r)
                 && r.ValueKind == JsonValueKind.String)
@@ -53,7 +49,6 @@ public sealed record TurnEnvelope(string Reply, bool MoodSet, string? Mood, bool
                     ParseMemories(doc.RootElement), ParseTraits(doc.RootElement));
             }
         }
-        catch (JsonException) { /* fall through to recovery */ }
 
         var recovered = !string.IsNullOrWhiteSpace(streamedReply) ? streamedReply!.Trim() : raw.Trim();
         return new TurnEnvelope(recovered, false, null, false);
@@ -103,17 +98,6 @@ public sealed record TurnEnvelope(string Reply, bool MoodSet, string? Mood, bool
                 if (el.ValueKind == JsonValueKind.Number && el.TryGetInt32(out var id) && !retire.Contains(id))
                     retire.Add(id);
         return add.Count + retire.Count > 0 ? new TraitChanges(add, retire) : null;
-    }
-
-    private static string StripFence(string raw)
-    {
-        var s = raw.Trim();
-        if (!s.StartsWith("```")) return s;
-        var nl = s.IndexOf('\n');
-        if (nl < 0) return s;
-        s = s[(nl + 1)..];
-        var end = s.LastIndexOf("```", StringComparison.Ordinal);
-        return (end >= 0 ? s[..end] : s).Trim();
     }
 }
 

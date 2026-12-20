@@ -1,3 +1,4 @@
+using Allm.Output;
 using AChat.Core;
 using AChat.Core.Interfaces;
 using AChat.Core.Models;
@@ -398,6 +399,9 @@ public sealed class ChatService
         var streamer = new ReplyStreamer(); // §4.7: relays only the envelope's "reply" text
         var reasoningBuilder = new System.Text.StringBuilder();
         LlmResponse? response = null; // the whole answer, on the last chunk
+        // Set once the model has finished; the last chunk may still be waiting for the usage.
+        bool finished = false;
+        string? finishReason = null;
 
         bool canceled = false, failed = false;
         string? error = null;
@@ -417,18 +421,21 @@ public sealed class ChatService
                     reasoningBuilder.Append(thought);
                     await SafeRelay(() => onReasoningDelta(thought));
                 }
-                if (chunk.Completed is not null) response = chunk.Completed;
+                // Some servers name a finish reason and then go on writing.
+                if (chunk.FinishReason is not null) (finished, finishReason) = (true, chunk.RawFinishReason);
+                else if (chunk.TextDelta is not null || chunk.ReasoningDelta is not null) (finished, finishReason) = (false, null);
+                if (chunk.Completed is not null) (response, finished, finishReason) = (chunk.Completed, true, chunk.Completed.RawFinishReason);
             }
         }
-        // Any exception: closing the connection can surface as an I/O error first.
-        catch (Exception) when (ct.IsCancellationRequested)
+        // Only the tail was lost (a stop or a dropped connection): a completed call, without usage (§4.2).
+        catch (Exception ex) when (finished)
         {
-            // With the whole answer in hand the stop came too late: a completed call, not a stop.
-            if (response is null)
-            {
-                canceled = true;
-                error = "Stopped by the user.";
-            }
+            _log.LogDebug(ex, "The stream ended early after the model had finished (bot {BotId})", bot.Id);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            canceled = true;
+            error = "Stopped by the user.";
         }
         catch (Exception ex)
         {
@@ -480,6 +487,7 @@ public sealed class ChatService
             await _db.SaveChangesAsync();
             assistantMessageId = assistant.Id;
 
+            // The turn is finished: a stop that arrives now must not cost it its memories, traits or log.
             // §4.7: memories the bot chose to keep. Best-effort — an embedding or SQL
             // failure never costs the user their reply; it is noted on the interaction.
             if (completed && envelope.Valid && envelope.Memories is { Count: > 0 })
@@ -492,12 +500,12 @@ public sealed class ChatService
                     {
                         var wanted = envelope.Memories.Take(_maxMemories).ToList();
                         var written = await MemoryWriter.StoreAsync(_db, embeddings, preset.EmbeddingModel,
-                            bot.Id, userId, wanted, assistant.Id, _dedupThreshold, _supersedeThreshold, ct);
+                            bot.Id, userId, wanted, assistant.Id, _dedupThreshold, _supersedeThreshold, CancellationToken.None);
                         remembered = written.Stored.Count;
                         notes.Add($"Remembered {written.Stored.Count} of {envelope.Memories.Count} " +
                                   $"(ids {string.Join(",", written.Stored)}; superseded {written.Superseded.Count})");
                     }
-                    catch (Exception ex) when (!ct.IsCancellationRequested)
+                    catch (Exception ex)
                     {
                         _log.LogWarning(ex, "Storing bot memories failed for bot {BotId}", bot.Id);
                         notes.Add("MemoriesFailed: " + ex.Message);
@@ -516,9 +524,9 @@ public sealed class ChatService
             try
             {
                 (traitSummary, traitVersion) = await PersonaTraits.ApplyBotChangesAsync(
-                    _db, bot, userId, envelope.Traits, traitMsgId, _traitLimits, _cooldownHours, notes, ct);
+                    _db, bot, userId, envelope.Traits, traitMsgId, _traitLimits, _cooldownHours, notes, CancellationToken.None);
             }
-            catch (Exception ex) when (!ct.IsCancellationRequested)
+            catch (Exception ex)
             {
                 _log.LogWarning(ex, "Applying trait changes failed for bot {BotId}", bot.Id);
                 notes.Add("TraitsFailed: " + ex.Message);
@@ -546,7 +554,7 @@ public sealed class ChatService
             PromptTokens = usage?.InputTokens,
             CompletionTokens = usage?.OutputTokens,
             TotalTokens = usage?.Total,
-            FinishReason = response?.RawFinishReason,
+            FinishReason = finishReason,
             Failed = failed || canceled,
             FailureReason = error,
             Notes = notes.Count > 0 ? string.Join("; ", notes) : null,
@@ -602,7 +610,7 @@ public sealed class ChatService
         var kept = new List<LlmMessage>();
         for (var i = history.Count - 1; i >= 0; i--)
         {
-            var tokens = PromptAssembly.EstimateTokens(history[i].Text ?? "");
+            var tokens = TokenEstimate.Count(history[i].Text ?? "");
             if (used + tokens > maxTokens && kept.Count > 0) break;
             used += tokens;
             kept.Insert(0, history[i]);

@@ -76,6 +76,8 @@ public class TraitTests
     public void Consolidation_result_must_be_a_non_empty_json_array_of_strings()
     {
         Assert.Equal(["a", "b"], PersonaTraits.ParseConsolidation("```json\n[\"a\", \" b \", \"A\", \"\"]\n```", 200));
+        Assert.Equal(["a"], PersonaTraits.ParseConsolidation("The [requested] list: [\"a\",]", 200));
+        Assert.Equal(["a"], PersonaTraits.ParseConsolidation("{\"traits\": [\"a\"]}", 200));
         Assert.Null(PersonaTraits.ParseConsolidation("[]", 200));
         Assert.Null(PersonaTraits.ParseConsolidation("[\"\", \"  \"]", 200));
         Assert.Null(PersonaTraits.ParseConsolidation("[1, 2]", 200));

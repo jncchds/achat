@@ -19,6 +19,8 @@
   - A Stop, or a lost connection, just after the model finished no longer marks the
     reply as stopped or failed, and its memories and trait changes are still saved.
   - A reply or consolidation with text around its JSON is now understood.
+  - AChat keeps no code of its own for reading model answers: Allm 0.1.3 reads the
+    streamed reply too.
 - **Building from source needs a GitHub token** with `read:packages` (README,
   *Quick start*). The Docker Hub image needs nothing.
 - `Microsoft.Bcl.Cryptography` raised to 10.0.16 (CVE-2026-128145).

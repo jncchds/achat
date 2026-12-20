@@ -1,3 +1,4 @@
+using Allm.Output;
 using AChat.Api.Services;
 using Xunit;
 
@@ -7,10 +8,10 @@ public class TurnEnvelopeTests
 {
     private static string Stream(string raw, int chunk)
     {
-        var s = new ReplyStreamer();
+        var s = new StreamingJsonField("reply") { PassPlainText = true }; // as ChatService reads it
         var sb = new System.Text.StringBuilder();
         for (var i = 0; i < raw.Length; i += chunk)
-            sb.Append(s.Feed(raw.Substring(i, Math.Min(chunk, raw.Length - i))));
+            sb.Append(s.Push(raw.Substring(i, Math.Min(chunk, raw.Length - i))));
         return sb.ToString();
     }
 
@@ -29,6 +30,7 @@ public class TurnEnvelopeTests
     {
         Assert.Equal("yo", Stream("```json\n{\"reply\":\"yo\"}\n```", 2));
         Assert.Equal("just text", Stream("just text", 4));
+        Assert.EndsWith("ok", Stream("{\"reply\":\"\\uZZ ok\"}", 1)); // a bad escape does not throw
     }
 
     [Fact]

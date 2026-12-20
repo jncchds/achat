@@ -396,7 +396,9 @@ public sealed class ChatService
 
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         var contentBuilder = new System.Text.StringBuilder();
-        var streamer = new ReplyStreamer(); // §4.7: relays only the envelope's "reply" text
+        // §4.7: relays only the envelope's "reply" text; a plain-text answer passes through.
+        var streamer = new StreamingJsonField("reply") { PassPlainText = true };
+        var relayedAny = false;
         var reasoningBuilder = new System.Text.StringBuilder();
         LlmResponse? response = null; // the whole answer, on the last chunk
         // Set once the model has finished; the last chunk may still be waiting for the usage.
@@ -413,7 +415,9 @@ public sealed class ChatService
                 if (chunk.TextDelta is { } text)
                 {
                     contentBuilder.Append(text);
-                    var replyDelta = streamer.Feed(text);
+                    var replyDelta = streamer.Push(text);
+                    if (!relayedAny) replyDelta = replyDelta.TrimStart(); // a plain answer keeps its leading blanks
+                    relayedAny |= replyDelta.Length > 0;
                     if (replyDelta.Length > 0) await SafeRelay(() => onContentDelta(replyDelta));
                 }
                 if (chunk.ReasoningDelta is { } thought)
@@ -458,8 +462,8 @@ public sealed class ChatService
         // failure) keeps whatever reply text had streamed; a garbled envelope never loses
         // the turn, it just applies no side effects.
         var envelope = completed
-            ? TurnEnvelope.Parse(fullContent, streamer.Reply)
-            : new TurnEnvelope(streamer.IsJson ? streamer.Reply : fullContent, false, null, false);
+            ? TurnEnvelope.Parse(fullContent, streamer.Value)
+            : new TurnEnvelope(streamer.IsJson ? streamer.Value : fullContent, false, null, false);
         var replyText = envelope.Reply;
         var notes = new List<string>();
         if (completed && fullContent.Length > 0 && !envelope.Valid) notes.Add("EnvelopeInvalid");

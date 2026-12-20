@@ -323,8 +323,8 @@ carries the detail. Transient failures are retried with backoff (§4.5).
 Bots never talk to a provider directly. Every model call goes through
 [Allm](https://github.com/jncchds/ALLM), a library shared with abook and its siblings. Allm owns
 the wire formats, timeouts, retries, parameter fallback (a parameter the server refuses is dropped
-and the call repeated), reasoning extraction, error classification, finding JSON in an answer and
-estimating tokens. AChat holds no provider
+and the call repeated), reasoning extraction, error classification, finding JSON in an answer (also
+the envelope's `reply` while it streams, `StreamingJsonField`) and estimating tokens. AChat holds no provider
 code: **a missing feature belongs in Allm**, not here.
 
 `[DECIDED]` — `AChat.Core.Interfaces.ILlmProviderFactory` maps a preset to Allm clients:

@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # ── Stage 1: Build React UI ───────────────────────────────────────────────────
 FROM node:20-alpine AS ui-build
 WORKDIR /ui
@@ -13,12 +14,16 @@ FROM mcr.microsoft.com/dotnet/sdk:10.0 AS api-build
 WORKDIR /src
 
 # Copy solution and project files first (layer caching)
-COPY AChat.slnx ./
+COPY AChat.slnx nuget.config ./
 COPY src/AChat.Core/AChat.Core.csproj src/AChat.Core/
 COPY src/AChat.Infrastructure/AChat.Infrastructure.csproj src/AChat.Infrastructure/
 COPY src/AChat.Api/AChat.Api.csproj src/AChat.Api/
 COPY src/AChat.Tests/AChat.Tests.csproj src/AChat.Tests/
-RUN dotnet restore src/AChat.Api/AChat.Api.csproj
+# Allm comes from GitHub Packages, which needs a token with read:packages. It is mounted as a build secret for this
+# command only and is never stored in a layer: docker build --secret id=github_token,env=GITHUB_TOKEN .
+RUN --mount=type=secret,id=github_token,required=true \
+    NuGetPackageSourceCredentials_allm="Username=token;Password=$(cat /run/secrets/github_token)" \
+    dotnet restore src/AChat.Api/AChat.Api.csproj
 
 # Copy source and build
 COPY src/ src/

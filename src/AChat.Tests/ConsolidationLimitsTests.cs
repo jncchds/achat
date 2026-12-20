@@ -1,7 +1,6 @@
 using AChat.Api.Controllers;
 using AChat.Api.Dtos;
 using AChat.Api.Services;
-using AChat.Core;
 using AChat.Core.Interfaces;
 using AChat.Core.Models;
 using AChat.Infrastructure.Data;
@@ -15,35 +14,13 @@ using Xunit;
 namespace AChat.Tests;
 
 /// <summary>
-/// Token-limit failures of trait consolidation: the input budgeter/chunker, think-stripping,
-/// error classification, the human-edit caps, and the handler against a fake provider
+/// Token-limit failures of trait consolidation: the input budgeter/chunker,
+/// the human-edit caps, and the handler against a fake model server
 /// (context error → shrink → success; truncation → actionable permanent failure).
 /// </summary>
 public class ConsolidationLimitsTests
 {
     // ── pure helpers ────────────────────────────────────────────────────────
-
-    [Fact]
-    public void Context_length_errors_are_recognised_by_status_and_text()
-    {
-        Assert.True(TokenLimits.IsContextLengthError(new LlmProviderException("Provider returned 400", 400,
-            "{\"error\":{\"message\":\"This model's maximum context length is 4096 tokens. However, your messages resulted in 9000 tokens.\",\"code\":\"context_length_exceeded\"}}")));
-        Assert.True(TokenLimits.IsContextLengthError(new LlmProviderException("x", 400, "Trying to keep the first 5000 tokens when context the overflows. n_ctx: 4096")));
-        Assert.True(TokenLimits.IsContextLengthError(new LlmProviderException("x", 413, "prompt is too long")));
-        Assert.False(TokenLimits.IsContextLengthError(new LlmProviderException("x", 400, "invalid model")));
-        Assert.False(TokenLimits.IsContextLengthError(new LlmProviderException("x", 500, "context length exceeded"))); // server error: retryable
-        Assert.False(TokenLimits.IsContextLengthError(new LlmProviderException("Could not reach the provider")));
-    }
-
-    [Theory]
-    [InlineData("<think>hmm [\"x\"]</think>[\"a\"]", "[\"a\"]")]
-    [InlineData("pre <think>a</think> mid <think>b</think> post", "pre  mid  post")]
-    [InlineData("reasoning without opener</think>[\"a\"]", "[\"a\"]")]
-    [InlineData("[\"a\"]<think>cut off while thin", "[\"a\"]")]
-    [InlineData("[\"a\"]", "[\"a\"]")]
-    [InlineData(null, "")]
-    public void Inline_thinking_is_stripped(string? input, string expected) =>
-        Assert.Equal(expected, TokenLimits.StripThinking(input));
 
     [Fact]
     public void Chunking_keeps_order_and_respects_the_budget()
@@ -186,24 +163,23 @@ public class ConsolidationLimitsTests
         }
     }
 
-    /// <summary>Scripted provider: <paramref name="respond"/> sees the request and its prompt-token estimate.</summary>
-    private sealed class ScriptedProvider(Func<LlmChatRequest, int, LlmCompletion> respond) : ILlmProvider, ILlmProviderFactory
+    /// <summary>Scripted model: <paramref name="respond"/> sees the request's texts and their prompt-token estimate.</summary>
+    private sealed class ScriptedModel
     {
         public List<(int Tokens, int Items)> Calls { get; } = [];
-        public LlmProvider Provider => LlmProvider.OpenAICompatible;
-        public Task<LlmCompletion> ChatAsync(LlmChatRequest request, CancellationToken ct = default)
-        {
-            var text = string.Join("\n", request.Messages.Select(m => m.Content));
-            var tokens = PromptAssembly.EstimateTokens(text);
-            var items = request.Messages.Last().Content.Split('\n').Count(l => l.StartsWith("- trait number"));
-            Calls.Add((tokens, items));
-            return Task.FromResult(respond(request, tokens));
-        }
-        public IAsyncEnumerable<LlmStreamChunk> StreamChatAsync(LlmChatRequest request, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<IReadOnlyList<float[]>> EmbedAsync(string model, IReadOnlyList<string> texts, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<IReadOnlyList<LlmModelInfo>> ListModelsAsync(CancellationToken ct = default) => throw new NotSupportedException();
-        public bool IsSupported(LlmProvider provider) => true;
-        public ILlmProvider Create(LlmPresetConfig config) => this;
+        public ILlmProviderFactory Factory { get; }
+
+        public ScriptedModel(Func<List<string>, int, FakeReply> respond) =>
+            Factory = ScriptedLlm.Factory(new FakeLlmServer
+            {
+                Responder = r =>
+                {
+                    var texts = r.Texts();
+                    var tokens = PromptAssembly.EstimateTokens(string.Join("\n", texts));
+                    Calls.Add((tokens, texts.Last().Split('\n').Count(l => l.StartsWith("- trait number"))));
+                    return respond(texts, tokens);
+                },
+            });
     }
 
     private sealed class NoKeys : IApiKeyProtector
@@ -212,16 +188,16 @@ public class ConsolidationLimitsTests
         public string? Unprotect(string? protectedValue) => null;
     }
 
-    private static EvolutionHandler Handler(ScriptedProvider p, IConfiguration cfg) =>
-        new(new NoKeys(), p, cfg, NullLogger<EvolutionHandler>.Instance);
+    private static EvolutionHandler Handler(ScriptedModel p, IConfiguration cfg) =>
+        new(new NoKeys(), p.Factory, cfg, NullLogger<EvolutionHandler>.Instance);
 
-    private static LlmCompletion Ok(string content, string finish = "stop") => new() { Content = content, FinishReason = finish };
+    private static FakeReply Ok(string content, string finish = "stop") => ScriptedLlm.Reply(content, finish);
 
     [Fact]
     public async Task Small_list_is_one_call_and_replaces_the_traits()
     {
         var f = new Fixture(5);
-        var p = new ScriptedProvider((_, _) => Ok("<think>let me think [\"no\"]</think>[\"merged one\",\"merged two\"]"));
+        var p = new ScriptedModel((_, _) => Ok("<think>let me think [\"no\"]</think>[\"merged one\",\"merged two\"]"));
         var outcome = await Handler(p, Config()).ExecuteAsync(f.Db, f.NewItem(), default);
         Assert.True(outcome.Success);
         Assert.Single(p.Calls);
@@ -235,7 +211,7 @@ public class ConsolidationLimitsTests
     {
         var f = new Fixture(60); // ~ 60 × 25 tokens = 1500 tokens of traits
         var n = 0;
-        var p = new ScriptedProvider((req, _) => Ok("[\"chunk result " + System.Threading.Interlocked.Increment(ref n) + "\"]"));
+        var p = new ScriptedModel((req, _) => Ok("[\"chunk result " + System.Threading.Interlocked.Increment(ref n) + "\"]"));
         var outcome = await Handler(p, Config(("Evolution:MaxInputTokens", "500"))).ExecuteAsync(f.Db, f.NewItem(), default);
         Assert.True(outcome.Success);
         Assert.True(p.Calls.Count >= 4, $"expected chunking, got {p.Calls.Count} call(s)");
@@ -251,9 +227,9 @@ public class ConsolidationLimitsTests
     public async Task Context_error_shrinks_once_and_then_succeeds()
     {
         var f = new Fixture(8);
-        var p = new ScriptedProvider((req, tokens) =>
+        var p = new ScriptedModel((req, tokens) =>
             tokens > 300
-                ? throw new LlmProviderException("Provider returned 400", 400, "{\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"maximum context length is 300 tokens\"}}")
+                ? ScriptedLlm.ContextError()
                 : Ok("[\"half result\"]"));
         var outcome = await Handler(p, Config(("Evolution:MaxInputTokens", "100000"))).ExecuteAsync(f.Db, f.NewItem(), default);
         Assert.True(outcome.Success, outcome.Failure);
@@ -268,7 +244,7 @@ public class ConsolidationLimitsTests
     public async Task Context_error_that_shrinking_does_not_cure_is_permanent_and_loses_nothing()
     {
         var f = new Fixture(8);
-        var p = new ScriptedProvider((_, _) => throw new LlmProviderException("Provider returned 400", 400, "context_length_exceeded"));
+        var p = new ScriptedModel((_, _) => ScriptedLlm.ContextError());
         var outcome = await Handler(p, Config(("Evolution:MaxInputTokens", "100000"))).ExecuteAsync(f.Db, f.NewItem(), default);
         Assert.False(outcome.Success);
         Assert.True(outcome.Permanent);
@@ -282,7 +258,7 @@ public class ConsolidationLimitsTests
     public async Task Truncation_is_an_actionable_permanent_failure_not_a_parse_error()
     {
         var f = new Fixture(3);
-        var p = new ScriptedProvider((_, _) => Ok("", "length")); // reasoning model spent the cap thinking
+        var p = new ScriptedModel((_, _) => Ok("", "length")); // reasoning model spent the cap thinking
         var outcome = await Handler(p, Config()).ExecuteAsync(f.Db, f.NewItem(), default);
         Assert.False(outcome.Success);
         Assert.True(outcome.Permanent);
@@ -296,7 +272,7 @@ public class ConsolidationLimitsTests
     public async Task Cut_off_content_with_finish_reason_length_is_never_parsed()
     {
         var f = new Fixture(4);
-        var p = new ScriptedProvider((req, _) => req.Messages.Last().Content.Split('\n').Count(l => l.StartsWith("- trait number")) > 2
+        var p = new ScriptedModel((req, _) => req.Last().Split('\n').Count(l => l.StartsWith("- trait number")) > 2
             ? Ok("[\"cut off but valid\"]", "length")
             : Ok("[\"whole\"]"));
         var outcome = await Handler(p, Config()).ExecuteAsync(f.Db, f.NewItem(), default);
@@ -308,7 +284,7 @@ public class ConsolidationLimitsTests
     public async Task Oversized_core_persona_fails_permanently_with_a_reason()
     {
         var f = new Fixture(5, core: new string('p', 40_000));
-        var p = new ScriptedProvider((_, _) => Ok("[\"x\"]"));
+        var p = new ScriptedModel((_, _) => Ok("[\"x\"]"));
         var outcome = await Handler(p, Config()).ExecuteAsync(f.Db, f.NewItem(), default);
         Assert.True(outcome.Permanent);
         Assert.Contains("Evolution:MaxInputTokens", outcome.Failure);
@@ -320,12 +296,12 @@ public class ConsolidationLimitsTests
     public async Task Non_token_provider_errors_and_bad_json_stay_retryable()
     {
         var f = new Fixture(5);
-        var down = new ScriptedProvider((_, _) => throw new LlmProviderException("Provider returned 503", 503, "overloaded"));
+        var down = new ScriptedModel((_, _) => FakeReply.Raw(503, "overloaded"));
         var o1 = await Handler(down, Config()).ExecuteAsync(f.Db, f.NewItem(), default);
         Assert.False(o1.Success);
         Assert.False(o1.Permanent);
 
-        var junk = new ScriptedProvider((_, _) => Ok("sorry, I cannot"));
+        var junk = new ScriptedModel((_, _) => Ok("sorry, I cannot"));
         var o2 = await Handler(junk, Config()).ExecuteAsync(f.Db, f.NewItem(), default);
         Assert.False(o2.Success);
         Assert.False(o2.Permanent);
@@ -340,7 +316,7 @@ public class ConsolidationLimitsTests
     public async Task A_result_below_the_floor_is_logged_retryable_and_not_applied()
     {
         var f = new Fixture(40);
-        var p = new ScriptedProvider((_, _) => Ok("[\"one vague trait\"]")); // 40 → 1: the personality is gone
+        var p = new ScriptedModel((_, _) => Ok("[\"one vague trait\"]")); // 40 → 1: the personality is gone
         var cfg = Config(("Turn:ConsolidateAbove", "12"), ("Evolution:MaxInputTokens", "100000"));
         var outcome = await Handler(p, cfg).ExecuteAsync(f.Db, f.NewItem(), default);
         Assert.False(outcome.Success);
@@ -359,7 +335,7 @@ public class ConsolidationLimitsTests
     {
         var f = new Fixture(40);
         string? brief = null;
-        var p = new ScriptedProvider((req, _) => { brief = req.Messages.Last().Content; return Ok(Items(8)); });
+        var p = new ScriptedModel((req, _) => { brief = req.Last(); return Ok(Items(8)); });
         var cfg = Config(("Turn:ConsolidateAbove", "12"), ("Evolution:MaxInputTokens", "100000"));
         var outcome = await Handler(p, cfg).ExecuteAsync(f.Db, f.NewItem(), default);
         Assert.True(outcome.Success, outcome.Failure);
@@ -372,7 +348,7 @@ public class ConsolidationLimitsTests
     {
         var f = new Fixture(5);
         string? brief = null;
-        var p = new ScriptedProvider((req, _) => { brief = req.Messages.Last().Content; return Ok(Items(5)); });
+        var p = new ScriptedModel((req, _) => { brief = req.Last(); return Ok(Items(5)); });
         var cfg = Config(("Turn:ConsolidateAbove", "4"), ("Evolution:MinTraitsAfter", "30"));
         var outcome = await Handler(p, cfg).ExecuteAsync(f.Db, f.NewItem(), default);
         Assert.True(outcome.Success, outcome.Failure);
@@ -384,9 +360,9 @@ public class ConsolidationLimitsTests
     {
         var f = new Fixture(60);
         var briefs = new List<string>();
-        var p = new ScriptedProvider((req, _) =>
+        var p = new ScriptedModel((req, _) =>
         {
-            var b = req.Messages.Last().Content;
+            var b = req.Last();
             briefs.Add(b);
             return b.Contains("- trait number") ? Ok(Items(4, $"c{briefs.Count}")) : Ok(Items(9, "final"));
         });
@@ -404,7 +380,7 @@ public class ConsolidationLimitsTests
     public async Task A_failed_final_pass_keeps_the_chunk_results()
     {
         var f = new Fixture(60);
-        var p = new ScriptedProvider((req, _) => req.Messages.Last().Content.Contains("- trait number")
+        var p = new ScriptedModel((req, _) => req.Last().Contains("- trait number")
             ? Ok(Items(4, "c" + Guid.NewGuid().ToString("N")[..4]))
             : Ok("[\"too few\"]")); // final pass collapses the list → below the floor → ignored
         var cfg = Config(("Turn:ConsolidateAbove", "12"), ("Evolution:MaxInputTokens", "500"));

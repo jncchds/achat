@@ -128,10 +128,10 @@ public class TemporalAssemblyTests
 
         var history = PromptAssembly.BuildHistoryMessages(msgs, TimeSpan.FromHours(6));
         Assert.Equal(3, history.Count); // markers are prefixes, not extra messages
-        Assert.Contains("3 days later", history[2].Content);   // the 3-day gap is marked
-        Assert.StartsWith("—", history[2].Content);
-        Assert.Contains("back", history[2].Content);            // …and the message itself survives
-        Assert.Equal("hey", history[1].Content);                // the 2-hour gap got no marker
+        Assert.Contains("3 days later", history[2].Text);   // the 3-day gap is marked
+        Assert.StartsWith("—", history[2].Text);
+        Assert.Contains("back", history[2].Text);            // …and the message itself survives
+        Assert.Equal("hey", history[1].Text);                // the 2-hour gap got no marker
     }
 
     [Fact]
@@ -320,83 +320,6 @@ public class MemoryWriterLogicTests
         // Unrelated → fresh insert.
         Assert.Equal(MemoryWriter.CandidateAction.Insert,
             MemoryWriter.Decide(0.50f, MemorySource.BotRemember));
-    }
-}
-
-public class OpenAICompatibleProviderTests
-{
-    [Fact]
-    public void Strategy_reports_its_provider_family()
-    {
-        var s = new OpenAICompatibleProviderStrategy();
-        Assert.Equal(LlmProvider.OpenAICompatible, s.Provider);
-    }
-
-    [Fact]
-    public void Factory_creates_provider_for_openai_compatible()
-    {
-        var factory = new LlmProviderFactory();
-        var provider = factory.Create(new LlmPresetConfig
-        {
-            Provider = LlmProvider.OpenAICompatible,
-            Endpoint = "http://localhost:9999/v1",
-            GenerationModel = "test-model",
-        });
-        Assert.NotNull(provider);
-        Assert.Equal(LlmProvider.OpenAICompatible, provider.Provider);
-    }
-
-    [Theory]
-    [InlineData(LlmProvider.OpenAICompatible, typeof(OpenAICompatibleProvider))]
-    [InlineData(LlmProvider.OpenAI, typeof(OpenAIProvider))]
-    [InlineData(LlmProvider.Ollama, typeof(OllamaProvider))]
-    [InlineData(LlmProvider.GoogleAIStudio, typeof(GoogleAIStudioProvider))]
-    public void Factory_supports_and_creates_every_provider_family(LlmProvider family, Type expectedType)
-    {
-        var factory = new LlmProviderFactory();
-        Assert.True(factory.IsSupported(family), $"{family} should be supported");
-        var provider = factory.Create(new LlmPresetConfig
-        {
-            Provider = family,
-            Endpoint = "http://localhost:9999/v1",
-            GenerationModel = "test-model",
-        });
-        Assert.Equal(expectedType, provider.GetType());
-        Assert.Equal(family, provider.Provider);
-    }
-
-    [Fact]
-    public void Every_enum_family_is_registered()
-    {
-        var factory = new LlmProviderFactory();
-        foreach (var family in Enum.GetValues<LlmProvider>())
-            Assert.True(factory.IsSupported(family), $"{family} should have a registered strategy");
-    }
-
-    [Fact]
-    public void Ollama_defaults_to_host_docker_openai_endpoint_and_needs_no_key()
-    {
-        // A blank endpoint must resolve to Ollama's OpenAI-compatible API on the host.
-        var p = new OllamaProvider(new LlmPresetConfig
-        {
-            Provider = LlmProvider.Ollama,
-            Endpoint = "",
-            GenerationModel = "llama3",
-        });
-        // The provider is OpenAI-shaped: it issues /chat/completions against its base URL.
-        Assert.Equal(LlmProvider.Ollama, p.Provider);
-    }
-
-    [Fact]
-    public void GoogleAIStudio_defaults_to_openai_compatible_endpoint()
-    {
-        var p = new GoogleAIStudioProvider(new LlmPresetConfig
-        {
-            Provider = LlmProvider.GoogleAIStudio,
-            Endpoint = "",
-            GenerationModel = "gemini-2.0-flash",
-        });
-        Assert.Equal(LlmProvider.GoogleAIStudio, p.Provider);
     }
 }
 

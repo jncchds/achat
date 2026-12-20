@@ -1,10 +1,11 @@
-// Phase 7 verification: each NEW provider (OpenAI, Ollama, GoogleAIStudio) runs
-// end-to-end against a live OpenAI-compatible endpoint (local Qwen), plus a real bot chat.
-// All four families share one OpenAI-shaped implementation; this proves the new
-// subclasses route correctly and reach a real server.
+// Phase 7 verification: the OpenAI, Ollama and GoogleAIStudio families end-to-end: load models,
+// then a real bot chat. Ollama and Google speak their own APIs, so each needs its own server:
+//   default            → OpenAI family against the local /v1 endpoint
+//   OLLAMA_URL=http://…:11434 [OLLAMA_MODEL=…]   → also Ollama
+//   GOOGLE_KEY=… [GOOGLE_MODEL=…]                → also Google AI Studio
 const BASE = process.env.BASE || 'http://localhost:5002'
 const LIVE_ENDPOINT = 'http://192.168.2.33:1234/v1'
-const GEN_MODEL = 'qwen/qwen3.8-27b'
+const GEN_MODEL = process.env.GEN_MODEL || 'qwen/qwen3.8-27b'
 const EMB_MODEL = 'text-embedding-nomic-embed-text-v2-moe'
 
 let token = ''
@@ -51,16 +52,18 @@ async function cleanup() {
   for (const id of createdPresets) await fetch(`${BASE}/api/presets/${id}`, { method: 'DELETE', headers: { authorization: `Bearer ${token}` } }).catch(() => {})
 }
 
-const NEW_PROVIDERS = ['OpenAI', 'Ollama', 'GoogleAIStudio']
+const TARGETS = [{ provider: 'OpenAI', endpoint: LIVE_ENDPOINT, key: null, model: GEN_MODEL, emb: EMB_MODEL }]
+if (process.env.OLLAMA_URL) TARGETS.push({ provider: 'Ollama', endpoint: process.env.OLLAMA_URL, key: null, model: process.env.OLLAMA_MODEL || 'llama3.2:latest', emb: null })
+if (process.env.GOOGLE_KEY) TARGETS.push({ provider: 'GoogleAIStudio', endpoint: '', key: process.env.GOOGLE_KEY, model: process.env.GOOGLE_MODEL || 'gemini-2.5-flash', emb: null })
 
-for (const provider of NEW_PROVIDERS) {
+for (const { provider, endpoint, key, model, emb } of TARGETS) {
   // 1) test-connection (load-models) via a draft config — proves provider → live endpoint path
   const lm = await api('/api/presets/load-models', {
     method: 'POST',
-    body: JSON.stringify({ baseEndpoint: LIVE_ENDPOINT, apiKey: null, generationModel: GEN_MODEL, provider }),
+    body: JSON.stringify({ baseEndpoint: endpoint, apiKey: key, generationModel: model, provider }),
   })
   const models = Array.isArray(lm) ? lm : (lm.models || [])
-  const genListed = models.some(m => m.id === GEN_MODEL)
+  const genListed = models.some(m => m.id === model)
   check(models.length > 0 && genListed, `load-models via ${provider}`,
     `${models.length} models, genModel ${genListed ? 'listed' : 'NOT listed'}`)
 
@@ -68,8 +71,8 @@ for (const provider of NEW_PROVIDERS) {
   const preset = await api('/api/presets', {
     method: 'POST',
     body: JSON.stringify({
-      name: `V7-${provider}`, provider, baseEndpoint: LIVE_ENDPOINT, apiKey: null,
-      generationModel: GEN_MODEL, utilityModel: null, embeddingModel: EMB_MODEL,
+      name: `V7-${provider}`, provider, baseEndpoint: endpoint, apiKey: key,
+      generationModel: model, utilityModel: null, embeddingModel: emb,
       temperature: null, topP: null, timeoutMs: 120000,
     }),
   })

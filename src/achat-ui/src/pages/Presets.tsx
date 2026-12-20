@@ -11,9 +11,9 @@ const PROVIDERS: Provider[] = ['OpenAICompatible', 'Ollama', 'OpenAI', 'GoogleAI
 // Blank endpoint → the provider's default (shown as a placeholder hint).
 const DEFAULT_ENDPOINTS: Record<Provider, string> = {
   OpenAICompatible: 'https://api.openai.com/v1',
-  Ollama: 'http://host.docker.internal:11434/v1',
+  Ollama: 'http://host.docker.internal:11434',
   OpenAI: 'https://api.openai.com/v1',
-  GoogleAIStudio: 'https://generativelanguage.googleapis.com/v1beta/openai',
+  GoogleAIStudio: 'https://generativelanguage.googleapis.com/v1beta',
 }
 
 function PresetForm({ initial, onSaved, onCancel }: {
@@ -125,7 +125,7 @@ function PresetForm({ initial, onSaved, onCancel }: {
           </select>
         </label>
         <label>Base endpoint <span className="hint">(blank = provider default)</span>
-          <input value={endpoint} onChange={e => setEndpoint(e.target.value)} placeholder={DEFAULT_ENDPOINTS[provider] || 'http://host.docker.internal:11434/v1'} />
+          <input value={endpoint} onChange={e => setEndpoint(e.target.value)} placeholder={DEFAULT_ENDPOINTS[provider] || 'http://host.docker.internal:11434'} />
         </label>
         <label>
           API key {initial?.hasApiKey && <span className="hint">(current: {initial.maskedApiKey} — blank leaves it unchanged)</span>}

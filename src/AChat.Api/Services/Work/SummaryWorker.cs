@@ -151,18 +151,7 @@ public sealed class SummaryHandler : IWorkHandler
         }
 
         var model = string.IsNullOrWhiteSpace(preset.UtilityModel) ? preset.GenerationModel : preset.UtilityModel;
-        var provider = _factory.Create(new LlmPresetConfig
-        {
-            Provider = preset.Provider,
-            Endpoint = preset.BaseEndpoint,
-            ApiKey = apiKey,
-            GenerationModel = preset.GenerationModel,
-            UtilityModel = preset.UtilityModel,
-            EmbeddingModel = preset.EmbeddingModel,
-            Temperature = preset.Temperature,
-            MaxTokens = preset.MaxTokens,
-            TimeoutMs = preset.TimeoutMs ?? 120_000,
-        });
+        var chat = _factory.CreateChatClient(LlmPresetConfig.From(preset, apiKey));
 
         var system = BuildSystemPrompt(bot.Name);
         var maxInput = _config.GetValue("Chat:SummaryMaxInputTokens", 4000);
@@ -197,7 +186,7 @@ public sealed class SummaryHandler : IWorkHandler
             if (stepCap is { } cap && chunk.Count > cap) chunk = chunk.Take(cap).ToList();
 
             var transcript = string.Join("\n", chunk.Select(m => Line(m, clipChars)));
-            var res = await CallAsync(db, provider, bot, conversation, model, system,
+            var res = await CallAsync(db, chat, bot, conversation, model, system,
                 BuildUserPrompt(previous, transcript, target), maxOutput, ct);
 
             if (res.Summary is null)
@@ -236,15 +225,15 @@ public sealed class SummaryHandler : IWorkHandler
     }
 
     private async Task<CallResult> CallAsync(
-        AppDbContext db, ILlmProvider provider, Bot bot, Conversation conversation, string model,
+        AppDbContext db, ILlmChatClient chat, Bot bot, Conversation conversation, string model,
         string system, string userPrompt, int maxOutput, CancellationToken ct)
     {
-        var requestMessages = new List<LlmChatMessage>
+        var requestMessages = new List<LlmMessage>
         {
-            new(MessageRole.System, system),
-            new(MessageRole.User, userPrompt),
+            LlmMessage.System(system),
+            LlmMessage.User(userPrompt),
         };
-        var request = new LlmChatRequest
+        var request = new LlmRequest
         {
             Messages = requestMessages,
             Model = model,
@@ -255,13 +244,13 @@ public sealed class SummaryHandler : IWorkHandler
         string? raw = null, newSummary = null, failure = null;
         bool failed = false, shrinkable = false;
         int? httpStatus = null;
-        LlmCompletion? completion = null;
+        LlmResponse? completion = null;
 
         try
         {
-            completion = await provider.ChatAsync(request, ct);
-            raw = completion.Content ?? "";
-            if (completion.FinishReason == "length")
+            completion = await chat.CompleteAsync(request, ct);
+            raw = completion.Text;
+            if (completion.IsTruncated)
             {
                 // Cut off at the output cap (a reasoning model spends it thinking). Never let a
                 // cut-off summary replace a good one.
@@ -271,7 +260,7 @@ public sealed class SummaryHandler : IWorkHandler
             }
             else
             {
-                newSummary = TokenLimits.StripThinking(raw);
+                newSummary = raw;
                 if (newSummary.Length == 0)
                 {
                     failed = true;
@@ -281,12 +270,12 @@ public sealed class SummaryHandler : IWorkHandler
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-        catch (LlmProviderException ex)
+        catch (LlmException ex)
         {
             failed = true;
             httpStatus = ex.HttpStatus;
-            shrinkable = TokenLimits.IsContextLengthError(ex);
-            failure = ex.HttpStatus is { } s ? $"Provider returned HTTP {s}: {Truncate(ex.ErrorPayload, 2000)}" : ex.Message;
+            shrinkable = ex.Kind == LlmErrorKind.ContextTooLong;
+            failure = LlmErrors.Describe(ex);
             if (shrinkable)
                 failure += " — the prompt exceeds the model's context window; lower Chat:SummaryMaxInputTokens.";
         }
@@ -306,7 +295,7 @@ public sealed class SummaryHandler : IWorkHandler
 
     private static async Task LogAsync(
         AppDbContext db, Bot bot, Conversation conversation, string model, string requestBody, string? response,
-        LlmCompletion? completion, bool failed, CancellationToken ct, string? failure = null, int? httpStatus = null)
+        LlmResponse? completion, bool failed, CancellationToken ct, string? failure = null, int? httpStatus = null)
     {
         var preset = bot.Preset!;
         db.LlmInteractions.Add(new LlmInteraction
@@ -319,11 +308,12 @@ public sealed class SummaryHandler : IWorkHandler
             Model = model,
             Endpoint = string.IsNullOrWhiteSpace(preset.BaseEndpoint) ? "(default)" : preset.BaseEndpoint,
             RequestBody = requestBody,
+            Reasoning = completion?.Reasoning,
             ResponseContent = response,
-            PromptTokens = completion?.PromptTokens,
-            CompletionTokens = completion?.CompletionTokens,
-            TotalTokens = completion?.TotalTokens,
-            FinishReason = completion?.FinishReason,
+            PromptTokens = completion?.Usage?.InputTokens,
+            CompletionTokens = completion?.Usage?.OutputTokens,
+            TotalTokens = completion?.Usage?.Total,
+            FinishReason = completion?.RawFinishReason,
             Failed = failed,
             HttpStatus = httpStatus,
             FailureReason = failed ? (failure ?? response) : null,
@@ -353,9 +343,9 @@ public sealed class SummaryHandler : IWorkHandler
         return (m.Role == MessageRole.User ? "user" : "friend") + ": " + text;
     }
 
-    private static string SerializeRequest(IReadOnlyList<LlmChatMessage> messages) =>
+    private static string SerializeRequest(IReadOnlyList<LlmMessage> messages) =>
         System.Text.Json.JsonSerializer.Serialize(messages
-            .Select(m => new { role = m.Role.ToString().ToLowerInvariant(), content = m.Content })
+            .Select(m => new { role = m.Role.ToString().ToLowerInvariant(), content = m.Text })
             .ToList());
 
     private static string Truncate(string? s, int max) =>

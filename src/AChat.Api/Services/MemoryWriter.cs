@@ -51,7 +51,7 @@ public static class MemoryWriter
     }
 
     public static async Task<Result> StoreAsync(
-        AppDbContext db, ILlmProvider provider, string embeddingModel,
+        AppDbContext db, ILlmEmbeddingClient embeddings, string embeddingModel,
         int botId, int userId, IReadOnlyList<MemoryCandidate> candidates,
         int? sourceMessageId, float dedupThreshold, float supersedeThreshold,
         CancellationToken ct)
@@ -61,7 +61,7 @@ public static class MemoryWriter
         if (candidates.Count == 0) return new Result(stored, superseded);
         candidates = candidates.Select(c => c with { Content = Clip(c.Content) }).ToList();
 
-        var vectors = await provider.EmbedAsync(embeddingModel,
+        var vectors = await embeddings.EmbedTextsAsync(
             candidates.Select(c => c.Content).ToList(), ct);
         var now = DateTime.UtcNow;
 

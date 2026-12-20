@@ -113,10 +113,6 @@ public class MemoriesController(AppDbContext db, IApiKeyProtector keys, ILlmProv
                 .FirstOrDefaultAsync();
             if (preset is null || string.IsNullOrWhiteSpace(preset.EmbeddingModel))
                 return null;
-            // Every registered family is OpenAI-shaped and exposes the same
-            // /embeddings endpoint, so re-embedding works for any supported one (§3).
-            if (!_factory.IsSupported(preset.Provider))
-                return null;
 
             string? apiKey = null;
             if (preset.ApiKeyEncrypted is not null)
@@ -125,20 +121,9 @@ public class MemoriesController(AppDbContext db, IApiKeyProtector keys, ILlmProv
                 catch { apiKey = null; }
             }
 
-            var provider = _factory.Create(new AChat.Core.Interfaces.LlmPresetConfig
-            {
-                Provider = preset.Provider,
-                Endpoint = preset.BaseEndpoint,
-                ApiKey = apiKey,
-                GenerationModel = preset.GenerationModel,
-                UtilityModel = preset.UtilityModel,
-                EmbeddingModel = preset.EmbeddingModel,
-                Temperature = preset.Temperature,
-                MaxTokens = preset.MaxTokens,
-                TimeoutMs = preset.TimeoutMs ?? 120_000,
-            });
+            var embeddings = _factory.CreateEmbeddingClient(LlmPresetConfig.From(preset, apiKey));
 
-            var vectors = await provider.EmbedAsync(preset.EmbeddingModel, [m.Content]);
+            var vectors = await embeddings.EmbedTextsAsync([m.Content]);
             if (vectors.Count == 0) return null;
 
             // §5.7: the stored model tag must stay in sync with the vector.

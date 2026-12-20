@@ -1,4 +1,5 @@
 using AChat.Api.Dtos;
+using AChat.Api.Services;
 using AChat.Core.Interfaces;
 using AChat.Core.Models;
 using AChat.Infrastructure.Data;
@@ -139,13 +140,12 @@ public class PresetsController : ControllerBase
     {
         try
         {
-            var provider = CreateDraftProvider(req);
-            var models = await provider.ListModelsAsync();
-            return Ok(models.Select(m => new ModelInfoDto(m.Id, m.Name)).ToList());
+            var models = await ListModelsAsync(req);
+            return Ok(models.Select(m => new ModelInfoDto(m.Id, m.DisplayName)).ToList());
         }
         catch (Exception ex)
         {
-            return BadRequest(new { message = Describe(ex) });
+            return BadRequest(new { message = LlmErrors.Describe(ex) });
         }
     }
 
@@ -155,10 +155,9 @@ public class PresetsController : ControllerBase
     {
         try
         {
-            var provider = CreateDraftProvider(req);
-            var models = await provider.ListModelsAsync();
+            var models = await ListModelsAsync(req);
             var hasModel = !string.IsNullOrWhiteSpace(req.GenerationModel)
-                && models.Any(m => m.Id == req.GenerationModel);
+                && models.Any(m => m.Id == BareModelName(req.GenerationModel));
             return Ok(new PresetTestResult(true,
                 hasModel
                     ? $"Connected. Found {models.Count} model(s); '{req.GenerationModel}' is listed."
@@ -167,16 +166,13 @@ public class PresetsController : ControllerBase
         }
         catch (Exception ex)
         {
-            return Ok(new PresetTestResult(false, Describe(ex)));
+            return Ok(new PresetTestResult(false, LlmErrors.Describe(ex)));
         }
     }
 
     // ── helpers ─────────────────────────────────────────────────────────────────
-    private Core.Interfaces.ILlmProvider CreateDraftProvider(PresetTestRequest req)
+    private async Task<IReadOnlyList<LlmModelInfo>> ListModelsAsync(PresetTestRequest req)
     {
-        if (!_factory.IsSupported(req.Provider))
-            throw new NotSupportedException($"Provider '{req.Provider}' has no registered strategy in this build.");
-
         // If the key was left blank on an existing preset, fall back to the stored one.
         string? apiKey = req.ApiKey;
         if (string.IsNullOrWhiteSpace(apiKey))
@@ -189,25 +185,20 @@ public class PresetsController : ControllerBase
                 try { apiKey = _keys.Unprotect(Convert.ToBase64String(stored)); } catch { apiKey = null; }
         }
 
-        return _factory.Create(new LlmPresetConfig
+        var models = await _factory.CreateModelLister(new LlmPresetConfig
         {
             Provider = req.Provider,
             Endpoint = req.BaseEndpoint,
             ApiKey = apiKey,
             GenerationModel = req.GenerationModel,
             TimeoutMs = 15_000,
-        });
+        }).ListModelsAsync();
+        return models.OrderBy(m => m.Id, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
-    private static string Describe(Exception ex) =>
-        ex switch
-        {
-            Core.LlmProviderException lpex => lpex.HttpStatus is { } s
-                ? $"Provider returned HTTP {s}: {lpex.Message}"
-                : $"{lpex.Message}: {lpex.ErrorPayload}",
-            NotSupportedException => ex.Message,
-            _ => ex.Message,
-        };
+    /// <summary>Google presets saved before the switch to Allm may name a model "models/gemini-…"; the list has the bare name.</summary>
+    private static string BareModelName(string model) =>
+        model.StartsWith("models/", StringComparison.Ordinal) ? model["models/".Length..] : model;
 
     private void StoreKey(LlmPreset preset, string? apiKey)
     {

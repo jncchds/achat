@@ -280,74 +280,13 @@ public class WorkQueueTests
         public string? Unprotect(string? protectedValue) => null;
     }
 
-    private sealed class FakeProvider : ILlmProvider
+    private const string Reply = "hello!";
+
+    /// <summary>Streams one chunk and then nothing, so a stop always lands mid-generation.</summary>
+    private static FakeLlmServer SlowModel() => new()
     {
-        public string Reply { get; init; } = "hello!";
-        public int StreamCalls { get; private set; }
-        public LlmProvider Provider => LlmProvider.OpenAICompatible;
-
-        public Task<LlmCompletion> ChatAsync(LlmChatRequest request, CancellationToken ct = default)
-            => Task.FromResult(new LlmCompletion { Content = Reply, FinishReason = "stop" });
-
-        public async IAsyncEnumerable<LlmStreamChunk> StreamChatAsync(
-            LlmChatRequest request, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
-        {
-            StreamCalls++;
-            yield return new LlmStreamChunk
-            {
-                Content = Reply,
-                FinishReason = "stop",
-                PromptTokens = 1,
-                CompletionTokens = 1,
-                TotalTokens = 2,
-            };
-            await Task.CompletedTask;
-        }
-
-        public Task<IReadOnlyList<float[]>> EmbedAsync(string model, IReadOnlyList<string> texts, CancellationToken ct = default)
-            => Task.FromResult<IReadOnlyList<float[]>>(texts.Select(_ => new float[2]).ToList());
-
-        public Task<IReadOnlyList<LlmModelInfo>> ListModelsAsync(CancellationToken ct = default)
-            => Task.FromResult<IReadOnlyList<LlmModelInfo>>(new[] { new LlmModelInfo("m") });
-    }
-
-    private sealed class FakeFactory : ILlmProviderFactory
-    {
-        private readonly ILlmProvider _provider;
-        public FakeFactory(ILlmProvider provider) => _provider = provider;
-        public bool IsSupported(LlmProvider provider) => true;
-        public ILlmProvider Create(LlmPresetConfig config) => _provider;
-    }
-
-    /// <summary>Streams several slow chunks so a stop can land mid-generation.</summary>
-    private sealed class SlowProvider : ILlmProvider
-    {
-        public LlmProvider Provider => LlmProvider.OpenAICompatible;
-
-        public Task<LlmCompletion> ChatAsync(LlmChatRequest request, CancellationToken ct = default)
-            => throw new NotSupportedException();
-
-        public async IAsyncEnumerable<LlmStreamChunk> StreamChatAsync(
-            LlmChatRequest request, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
-        {
-            for (var i = 1; i <= 5; i++)
-            {
-                ct.ThrowIfCancellationRequested();
-                await Task.Delay(50, ct);
-                yield return new LlmStreamChunk { Content = $"part{i} " };
-            }
-            yield return new LlmStreamChunk
-            {
-                Content = "", FinishReason = "stop", PromptTokens = 1, CompletionTokens = 5, TotalTokens = 6,
-            };
-        }
-
-        public Task<IReadOnlyList<float[]>> EmbedAsync(string model, IReadOnlyList<string> texts, CancellationToken ct = default)
-            => Task.FromResult<IReadOnlyList<float[]>>(new List<float[]>());
-
-        public Task<IReadOnlyList<LlmModelInfo>> ListModelsAsync(CancellationToken ct = default)
-            => Task.FromResult<IReadOnlyList<LlmModelInfo>>(new List<LlmModelInfo>());
-    }
+        Default = FakeReply.Ok("part1 part2 part3 ") with { ChunkSize = 6, StallAfterChunks = 2 /* the role, then "part1 " */ },
+    };
 
     private sealed class ChatFixture
     {
@@ -355,7 +294,7 @@ public class WorkQueueTests
         public int AdminId { get; } = 1;
         public int BotId { get; } = 9;
         public int ConversationId { get; } = 7;
-        public FakeProvider Provider { get; } = new();
+        public FakeLlmServer Model { get; } = new() { Default = FakeReply.Ok(Reply) };
 
         public ChatFixture()
         {
@@ -383,7 +322,7 @@ public class WorkQueueTests
             Db.SaveChanges();
         }
 
-        public ChatService Service(ILlmProvider? provider = null)
+        public ChatService Service(FakeLlmServer? model = null)
         {
             var config = new ConfigurationBuilder().AddInMemoryCollection(
                 new Dictionary<string, string?>
@@ -397,7 +336,7 @@ public class WorkQueueTests
                     ["Chat:BudgetHistoryPercent"] = "50",
                 }).Build();
             return new ChatService(
-                Db, new FakeFactory(provider ?? Provider), new FakeKeys(),
+                Db, ScriptedLlm.Factory(model ?? Model), new FakeKeys(),
                 MemoryRetriever.FromConfiguration(config), config,
                 NullLogger<ChatService>.Instance);
         }
@@ -435,12 +374,12 @@ public class WorkQueueTests
 
         Assert.False(result.Failed);
         Assert.False(result.Canceled);
-        Assert.Equal(f.Provider.Reply, result.AssistantContent);
+        Assert.Equal(Reply, result.AssistantContent);
 
         // The full reply is persisted, complete — as if nobody had been watching (§4.2).
         var assistant = await f.Db.Messages.LastAsync();
         Assert.Equal(MessageRole.Assistant, assistant.Role);
-        Assert.Equal(f.Provider.Reply, assistant.Content);
+        Assert.Equal(Reply, assistant.Content);
         Assert.True(assistant.IsComplete);
     }
 
@@ -448,7 +387,7 @@ public class WorkQueueTests
     public async Task An_explicit_stop_cancels_mid_stream_and_persists_the_partial()
     {
         var f = new ChatFixture();
-        var service = f.Service(new SlowProvider());
+        var service = f.Service(SlowModel());
         var cts = new CancellationTokenSource();
         var firstChunk = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -458,7 +397,7 @@ public class WorkQueueTests
             onReasoningDelta: _ => Noop(),
             cts.Token);
 
-        await firstChunk.Task; // the first chunk has reached the (virtual) watcher
+        await firstChunk.Task.WaitAsync(TimeSpan.FromSeconds(30)); // the first chunk has reached the (virtual) watcher
         cts.Cancel();         // explicit Stop — the run must die here
         var result = await task;
 
@@ -487,7 +426,7 @@ public class WorkQueueTests
         Assert.Equal(2, msgs.Count);
         Assert.Equal(MessageRole.User, msgs[0].Role);
         Assert.Equal(MessageRole.Assistant, msgs[1].Role);
-        Assert.Equal(1, f.Provider.StreamCalls);
+        Assert.Equal(1, f.Model.CallCount);
     }
 
     [Fact]
@@ -505,7 +444,7 @@ public class WorkQueueTests
         Assert.Equal(2, msgs.Count); // user + the new assistant — no duplicated user turn
         Assert.Equal(MessageRole.User, msgs[0].Role);
         Assert.Equal(MessageRole.Assistant, msgs[1].Role);
-        Assert.Equal(1, f.Provider.StreamCalls);
+        Assert.Equal(1, f.Model.CallCount);
     }
 
     [Fact]
@@ -541,7 +480,7 @@ public class WorkQueueTests
                 onStart: _ => Noop(), onContentDelta: _ => Noop(), onReasoningDelta: _ => Noop(), CancellationToken.None));
 
         // Nothing was re-run.
-        Assert.Equal(0, f.Provider.StreamCalls);
+        Assert.Equal(0, f.Model.CallCount);
     }
 
     [Fact]
@@ -558,6 +497,6 @@ public class WorkQueueTests
             service.RetryLastAsync(f.BotId, f.AdminId,
                 onStart: _ => Noop(), onContentDelta: _ => Noop(), onReasoningDelta: _ => Noop(), CancellationToken.None));
 
-        Assert.Equal(0, f.Provider.StreamCalls);
+        Assert.Equal(0, f.Model.CallCount);
     }
 }

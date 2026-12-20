@@ -10,8 +10,18 @@ Authoritative design: [`docs/design.md`](docs/design.md).
 ## Quick start
 
 ```bash
+export GITHUB_TOKEN=$(gh auth token)     # or a token; see below
 docker compose up -d --build
 ```
+
+Building needs a GitHub token because AChat's LLM library,
+[Allm](https://github.com/jncchds/ALLM), is on GitHub Packages, which asks for a login even
+for public packages. Any account works: create a
+[classic token](https://github.com/settings/tokens) with only the `read:packages` scope, or
+add the scope to the GitHub CLI once with `gh auth refresh -s read:packages`. The token is
+used only while packages are downloaded and is not stored in the image. For `dotnet build`
+outside Docker, set `NuGetPackageSourceCredentials_allm="Username=token;Password=$GITHUB_TOKEN"`;
+it is needed only until the packages are in your local NuGet cache.
 
 - App: http://localhost:5001 (backend + SPA on one port; host port 5001 because 5000
   is used by the abook stack on this machine)
@@ -140,7 +150,7 @@ ACHAT_BASE=http://localhost:5002 node scripts/e2e/phase4.mjs       # bot memorie
 ACHAT_BASE=http://localhost:5002 node scripts/e2e/phase6.mjs       # sharing: request → approve → separate scope (messages and memories)
 ACHAT_BASE=http://localhost:5002 node scripts/e2e/phase8-verify.mjs  # disable/reset, kill switch, quota, usage
 ACHAT_BASE=http://localhost:5002 node scripts/e2e/phase3.mjs       # needs a REAL model (recall via summary, gap awareness); HistoryTurns=4, SummaryTailTokens=50, GapThresholdMinutes=1
-ACHAT_BASE=http://localhost:5002 node scripts/e2e/phase7-verify.mjs  # new providers against a live endpoint
+ACHAT_BASE=http://localhost:5002 node scripts/e2e/phase7-verify.mjs  # OpenAI family against a live /v1 endpoint; OLLAMA_URL=… / GOOGLE_KEY=… add the others
 ACHAT_BASE=http://localhost:5002 KEYFILE=<env file with OPENROUTER_API_KEY=...> OUT=out.json node scripts/e2e/real-envelope.mjs  # real hosted model (free OpenRouter ids by default): envelope validity, memories, mood, traits, stop/try again; start the stack with Chat__HistoryTurns=4 (a single-model local server swaps models on every embed/chat switch, ~4 min each)
 BASE=http://localhost:5002 node scripts/e2e/workqueue.mjs          # dead endpoint → summary + consolidation dead-letter → try-again → admin retry
 BASE=http://localhost:5002 node scripts/e2e/consolidation-limits.mjs  # token limits: chunking, context-length shrink, truncation dead-letter (mock modes via POST /_mode; instance env in the script header); KEYFILE=… adds a real-model run (REAL_ONLY=1 for that alone, on an instance with the default ConsolidateAbove)
@@ -168,7 +178,7 @@ verified when no real endpoint is available.
 ```
 src/
   AChat.Core/            Domain models + interfaces (no EF, no providers)
-  AChat.Infrastructure/  AppDbContext, migrations, LLM provider strategies, key protection
+  AChat.Infrastructure/  AppDbContext, migrations, LLM provider factory (Allm), key protection
   AChat.Api/             Controllers, SignalR hub, chat service, Program.cs
   AChat.Tests/           Tests
   achat-ui/              React 19 + TypeScript + Vite SPA (plain CSS, Grove palette)
@@ -209,10 +219,9 @@ src/
   access, is approved, holds a conversation, and the first user cannot see the second
   user's messages or memories
 - **Phase 7 — Remaining providers** ✅ Ollama, OpenAI, and Google AI Studio added
-  alongside OpenAICompatible. All four are OpenAI-shaped and share one implementation
-  (plain HTTP + System.Text.Json, no SDKs), differing only in default base URL and key
-  handling (Ollama is keyless) — verified: each new provider lists models and a bot
-  chats end-to-end against a live OpenAI-compatible endpoint
+  alongside OpenAICompatible. All calls go through
+  [Allm](https://github.com/jncchds/ALLM): Ollama and Gemini over their own APIs, the
+  other two over OpenAI's (§4.1)
 - **Phase 8 — Operational maturity** ✅ admin user management (disable / reset /
   delete, with self-lockout and audit-log guards), per-bot **kill switch** + **usage
   quota** + **per-user usage visibility** (who is spending the creator's key),

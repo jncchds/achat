@@ -1,5 +1,4 @@
 using AChat.Api.Services;
-using AChat.Core;
 using AChat.Core.Interfaces;
 using AChat.Core.Models;
 using AChat.Infrastructure.Data;
@@ -64,27 +63,27 @@ public class SummaryLimitsTests
         public ConversationSummary? Summary => Db.ConversationSummaries.AsNoTracking().FirstOrDefault();
     }
 
-    /// <summary>Scripted provider: <c>respond</c> sees the request, its token estimate and the message numbers in it.</summary>
-    private sealed class ScriptedProvider(Func<LlmChatRequest, int, List<int>, LlmCompletion> respond) : ILlmProvider, ILlmProviderFactory
+    /// <summary>Scripted model: <c>respond</c> sees the request's texts, their token estimate and the message numbers in them.</summary>
+    private sealed class ScriptedModel
     {
         public List<(int Tokens, List<int> Messages)> Calls { get; } = [];
-        public LlmProvider Provider => LlmProvider.OpenAICompatible;
-        public Task<LlmCompletion> ChatAsync(LlmChatRequest request, CancellationToken ct = default)
-        {
-            var text = string.Join("\n", request.Messages.Select(m => m.Content));
-            var tokens = PromptAssembly.EstimateTokens(text);
-            var user = request.Messages.Last().Content;
-            var newPart = user[user.IndexOf("New messages since then", StringComparison.Ordinal)..];
-            var msgs = System.Text.RegularExpressions.Regex.Matches(newPart, @"(user|friend): msg(\d{3})")
-                .Select(m => int.Parse(m.Groups[2].Value)).ToList();
-            Calls.Add((tokens, msgs));
-            return Task.FromResult(respond(request, tokens, msgs));
-        }
-        public IAsyncEnumerable<LlmStreamChunk> StreamChatAsync(LlmChatRequest request, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<IReadOnlyList<float[]>> EmbedAsync(string model, IReadOnlyList<string> texts, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<IReadOnlyList<LlmModelInfo>> ListModelsAsync(CancellationToken ct = default) => throw new NotSupportedException();
-        public bool IsSupported(LlmProvider provider) => true;
-        public ILlmProvider Create(LlmPresetConfig config) => this;
+        public ILlmProviderFactory Factory { get; }
+
+        public ScriptedModel(Func<List<string>, int, List<int>, FakeReply> respond) =>
+            Factory = ScriptedLlm.Factory(new FakeLlmServer
+            {
+                Responder = r =>
+                {
+                    var texts = r.Texts();
+                    var tokens = PromptAssembly.EstimateTokens(string.Join("\n", texts));
+                    var user = texts.Last();
+                    var newPart = user[user.IndexOf("New messages since then", StringComparison.Ordinal)..];
+                    var msgs = System.Text.RegularExpressions.Regex.Matches(newPart, @"(user|friend): msg(\d{3})")
+                        .Select(m => int.Parse(m.Groups[2].Value)).ToList();
+                    Calls.Add((tokens, msgs));
+                    return respond(texts, tokens, msgs);
+                },
+            });
     }
 
     private sealed class NoKeys : IApiKeyProtector
@@ -93,25 +92,22 @@ public class SummaryLimitsTests
         public string? Unprotect(string? protectedValue) => null;
     }
 
-    private static SummaryHandler Handler(ScriptedProvider p, IConfiguration cfg) =>
-        new(new NoKeys(), p, cfg, NullLogger<SummaryHandler>.Instance);
+    private static SummaryHandler Handler(ScriptedModel p, IConfiguration cfg) =>
+        new(new NoKeys(), p.Factory, cfg, NullLogger<SummaryHandler>.Instance);
 
-    private static LlmCompletion Ok(string content, string finish = "stop") => new() { Content = content, FinishReason = finish };
-
-    private static LlmProviderException ContextError() =>
-        new("Provider returned 400", 400, "{\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"maximum context length exceeded\"}}");
+    private static FakeReply Ok(string content, string finish = "stop") => ScriptedLlm.Reply(content, finish);
 
     [Fact]
     public async Task A_short_tail_is_one_call_and_thinking_is_stripped()
     {
         var f = new Fixture(6);
-        var p = new ScriptedProvider((_, _, _) => Ok("<think>who said what</think>They talked about the weather."));
+        var p = new ScriptedModel((_, _, _) => Ok("<think>who said what</think>They talked about the weather."));
         var outcome = await Handler(p, Config()).ExecuteAsync(f.Db, f.NewItem(), default);
         Assert.True(outcome.Success, outcome.Failure);
         Assert.Single(p.Calls);
         Assert.Equal("They talked about the weather.", f.Summary!.Content);
         Assert.Equal(f.MessageIds[^1], f.Summary.CoversUpToMessageId);
-        Assert.Contains("<think>", (await f.Db.LlmInteractions.SingleAsync()).ResponseContent); // raw kept (§4.4)
+        Assert.Equal("who said what", (await f.Db.LlmInteractions.SingleAsync()).Reasoning); // kept (§4.4)
     }
 
     [Fact]
@@ -120,9 +116,9 @@ public class SummaryLimitsTests
         var f = new Fixture(40); // ~ 40 × 55 tokens = 2200 tokens
         var n = 0;
         string? lastPrevious = null;
-        var p = new ScriptedProvider((req, _, msgs) =>
+        var p = new ScriptedModel((req, _, msgs) =>
         {
-            var user = req.Messages.Last().Content;
+            var user = req.Last();
             lastPrevious = user[..user.IndexOf("\n\nNew messages", StringComparison.Ordinal)];
             return Ok($"summary after step {++n} (up to msg{msgs.Max():000})");
         });
@@ -141,7 +137,7 @@ public class SummaryLimitsTests
     public async Task Steps_per_pass_are_capped_and_the_watermark_matches_the_summary()
     {
         var f = new Fixture(40);
-        var p = new ScriptedProvider((_, _, msgs) => Ok($"covers up to msg{msgs.Max():000}"));
+        var p = new ScriptedModel((_, _, msgs) => Ok($"covers up to msg{msgs.Max():000}"));
         var outcome = await Handler(p, Config(("Chat:SummaryMaxInputTokens", "700"), ("Chat:SummaryMaxSteps", "2")))
             .ExecuteAsync(f.Db, f.NewItem(), default);
         Assert.True(outcome.Success);
@@ -155,7 +151,7 @@ public class SummaryLimitsTests
     public async Task Context_error_halves_the_step_once_and_then_succeeds()
     {
         var f = new Fixture(8);
-        var p = new ScriptedProvider((_, _, msgs) => msgs.Count > 4 ? throw ContextError() : Ok("ok up to " + msgs.Max()));
+        var p = new ScriptedModel((_, _, msgs) => msgs.Count > 4 ? ScriptedLlm.ContextError() : Ok("ok up to " + msgs.Max()));
         var outcome = await Handler(p, Config(("Chat:SummaryMaxInputTokens", "100000"))).ExecuteAsync(f.Db, f.NewItem(), default);
         Assert.True(outcome.Success, outcome.Failure);
         Assert.Equal([8, 4, 4], p.Calls.Select(c => c.Messages.Count));
@@ -168,7 +164,7 @@ public class SummaryLimitsTests
     public async Task Context_error_that_halving_does_not_cure_is_permanent_and_loses_nothing()
     {
         var f = new Fixture(8, previousSummary: "the old summary");
-        var p = new ScriptedProvider((_, _, _) => throw ContextError());
+        var p = new ScriptedModel((_, _, _) => ScriptedLlm.ContextError());
         var outcome = await Handler(p, Config(("Chat:SummaryMaxInputTokens", "100000"))).ExecuteAsync(f.Db, f.NewItem(), default);
         Assert.False(outcome.Success);
         Assert.True(outcome.Permanent);
@@ -182,7 +178,7 @@ public class SummaryLimitsTests
     public async Task Truncation_is_an_actionable_permanent_failure_and_never_replaces_the_summary()
     {
         var f = new Fixture(6, previousSummary: "the old summary");
-        var p = new ScriptedProvider((_, _, _) => Ok("They talked about the wea", "length"));
+        var p = new ScriptedModel((_, _, _) => Ok("They talked about the wea", "length"));
         var outcome = await Handler(p, Config()).ExecuteAsync(f.Db, f.NewItem(), default);
         Assert.False(outcome.Success);
         Assert.True(outcome.Permanent);
@@ -197,8 +193,8 @@ public class SummaryLimitsTests
     public async Task A_failure_after_earlier_steps_keeps_their_progress()
     {
         var f = new Fixture(40);
-        var p = new ScriptedProvider((_, _, msgs) => msgs.Contains(30)
-            ? throw new LlmProviderException("Provider returned 503", 503, "overloaded")
+        var p = new ScriptedModel((_, _, msgs) => msgs.Contains(30)
+            ? FakeReply.Raw(503, "overloaded")
             : Ok($"covers up to msg{msgs.Max():000}"));
         var outcome = await Handler(p, Config(("Chat:SummaryMaxInputTokens", "700"))).ExecuteAsync(f.Db, f.NewItem(), default);
         Assert.False(outcome.Success);
@@ -213,7 +209,7 @@ public class SummaryLimitsTests
     public async Task One_huge_message_is_clipped_not_a_permanent_block()
     {
         var f = new Fixture(3, chars: 40_000);
-        var p = new ScriptedProvider((_, _, _) => Ok("a summary"));
+        var p = new ScriptedModel((_, _, _) => Ok("a summary"));
         var outcome = await Handler(p, Config(("Chat:SummaryMaxInputTokens", "2000"))).ExecuteAsync(f.Db, f.NewItem(), default);
         Assert.True(outcome.Success, outcome.Failure);
         Assert.Equal(3, p.Calls.Count);
@@ -225,7 +221,7 @@ public class SummaryLimitsTests
     public async Task A_previous_summary_over_the_budget_fails_permanently_with_a_reason()
     {
         var f = new Fixture(6, previousSummary: new string('s', 20_000));
-        var p = new ScriptedProvider((_, _, _) => Ok("x"));
+        var p = new ScriptedModel((_, _, _) => Ok("x"));
         var outcome = await Handler(p, Config(("Chat:SummaryMaxInputTokens", "2000"))).ExecuteAsync(f.Db, f.NewItem(), default);
         Assert.True(outcome.Permanent);
         Assert.Contains("Chat:SummaryMaxInputTokens", outcome.Failure);
@@ -237,10 +233,10 @@ public class SummaryLimitsTests
     public async Task Empty_answers_and_server_errors_stay_retryable()
     {
         var f = new Fixture(6);
-        var o1 = await Handler(new ScriptedProvider((_, _, _) => Ok("<think>only thinking</think>")), Config()).ExecuteAsync(f.Db, f.NewItem(), default);
+        var o1 = await Handler(new ScriptedModel((_, _, _) => Ok("<think>only thinking</think>")), Config()).ExecuteAsync(f.Db, f.NewItem(), default);
         Assert.False(o1.Success);
         Assert.False(o1.Permanent);
-        var o2 = await Handler(new ScriptedProvider((_, _, _) => throw new LlmProviderException("Provider returned 500", 500, "boom")), Config())
+        var o2 = await Handler(new ScriptedModel((_, _, _) => FakeReply.Raw(500, "boom")), Config())
             .ExecuteAsync(f.Db, f.NewItem(), default);
         Assert.False(o2.Success);
         Assert.False(o2.Permanent);

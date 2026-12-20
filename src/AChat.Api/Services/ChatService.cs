@@ -289,11 +289,6 @@ public sealed class ChatService
 
         // ── Provider ─────────────────────────────────────────────────────────────
 
-        // ── Provider ─────────────────────────────────────────────────────────────
-        if (!_factory.IsSupported(preset.Provider))
-            throw new NotSupportedException(
-                $"Provider '{preset.Provider}' has no registered strategy in this build.");
-
         string? apiKey = null;
         if (preset.ApiKeyEncrypted is not null)
         {
@@ -303,25 +298,16 @@ public sealed class ChatService
             }
             catch (System.Security.Cryptography.CryptographicException)
             {
-                throw new LlmProviderException(
+                throw new LlmException(LlmErrorKind.Configuration,
                     "The stored API key could not be decrypted — the Data Protection key ring " +
                     "is unavailable (e.g. the database was restored without its key material). " +
-                    "Re-enter the API key in the preset editor.", null, null);
+                    "Re-enter the API key in the preset editor.");
             }
         }
 
-        var provider = _factory.Create(new LlmPresetConfig
-        {
-            Provider = preset.Provider,
-            Endpoint = preset.BaseEndpoint,
-            ApiKey = apiKey,
-            GenerationModel = preset.GenerationModel,
-            UtilityModel = preset.UtilityModel,
-            EmbeddingModel = preset.EmbeddingModel,
-            Temperature = preset.Temperature,
-            MaxTokens = preset.MaxTokens,
-            TimeoutMs = preset.TimeoutMs ?? 120_000,
-        });
+        var config = LlmPresetConfig.From(preset, apiKey);
+        var chat = _factory.CreateChatClient(config);
+        var embeddings = _factory.CreateEmbeddingClient(config);
 
         // ── Memory retrieval (§5.4) — best-effort: a retrieval failure degrades to
         //    a memoryless turn, it never blocks the conversation ─────────────────
@@ -331,15 +317,12 @@ public sealed class ChatService
         {
             try
             {
-                var queryVectors = await provider.EmbedAsync(preset.EmbeddingModel, [userMessage.Content], ct);
+                var queryVectors = await embeddings.EmbedTextsAsync([userMessage.Content], ct);
                 var candidates = await _memories.SearchAsync(
                     _db, preset.EmbeddingModel, bot.Id, userId,
                     queryVectors[0], _memories.TopK * 4, ct);
                 recalled = MemoryRetriever.Select(candidates, now, _memories);
             }
-            // A provider timeout is also a TaskCanceledException — swallow it only
-            // when it is not the user's stop/disconnect, so a slow embedding call
-            // degrades to a memoryless turn instead of killing the run.
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 _log.LogWarning(ex, "Memory retrieval failed for bot {BotId} — continuing without memories", bot.Id);
@@ -391,10 +374,7 @@ public sealed class ChatService
         // Budget: history drops oldest first (§5.5).
         history = DropOldestOverBudget(history, _budget.HistoryTokens);
 
-        var requestMessages = new List<LlmChatMessage>
-        {
-            new(MessageRole.System, systemBlock),
-        };
+        var requestMessages = new List<LlmMessage> { LlmMessage.System(systemBlock) };
         requestMessages.AddRange(history);
 
         // The user came back after a long absence — the gap between the window's end
@@ -402,10 +382,10 @@ public sealed class ChatService
         var returnGap = historyRaw.Count > 0
             ? PromptAssembly.FormatReturnGap(historyRaw[^1].CreatedAt, now, _gapThreshold)
             : null;
-        requestMessages.Add(new LlmChatMessage(MessageRole.User,
+        requestMessages.Add(LlmMessage.User(
             (returnGap is null ? "" : returnGap + "\n") + userMessage.Content));
 
-        var request = new LlmChatRequest
+        var request = new LlmRequest
         {
             Messages = requestMessages,
             Model = preset.GenerationModel,
@@ -417,68 +397,55 @@ public sealed class ChatService
         var contentBuilder = new System.Text.StringBuilder();
         var streamer = new ReplyStreamer(); // §4.7: relays only the envelope's "reply" text
         var reasoningBuilder = new System.Text.StringBuilder();
-        string? finishReason = null;
-        int? promptTokens = null, completionTokens = null, totalTokens = null;
+        LlmResponse? response = null; // the whole answer, on the last chunk
 
         bool canceled = false, failed = false;
         string? error = null;
 
         try
         {
-            await foreach (var chunk in provider.StreamChatAsync(request, ct))
+            await foreach (var chunk in chat.StreamAsync(request, ct))
             {
-                if (chunk.Content is not null)
+                if (chunk.TextDelta is { } text)
                 {
-                    contentBuilder.Append(chunk.Content);
-                    var replyDelta = streamer.Feed(chunk.Content);
+                    contentBuilder.Append(text);
+                    var replyDelta = streamer.Feed(text);
                     if (replyDelta.Length > 0) await SafeRelay(() => onContentDelta(replyDelta));
                 }
-                if (chunk.Reasoning is not null)
+                if (chunk.ReasoningDelta is { } thought)
                 {
-                    reasoningBuilder.Append(chunk.Reasoning);
-                    await SafeRelay(() => onReasoningDelta(chunk.Reasoning));
+                    reasoningBuilder.Append(thought);
+                    await SafeRelay(() => onReasoningDelta(thought));
                 }
-                if (chunk.FinishReason is not null) finishReason = chunk.FinishReason;
-                if (chunk.PromptTokens is not null) promptTokens = chunk.PromptTokens;
-                if (chunk.CompletionTokens is not null) completionTokens = chunk.CompletionTokens;
-                if (chunk.TotalTokens is not null) totalTokens = chunk.TotalTokens;
+                if (chunk.Completed is not null) response = chunk.Completed;
             }
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        // Any exception: closing the connection can surface as an I/O error first.
+        catch (Exception) when (ct.IsCancellationRequested)
         {
-            if (finishReason is not null)
-            {
-                // The model finished generating; the disconnect only cut off the tail
-                // (final usage chunk / relay). Count it as a completed call, not a stop.
-            }
-            else
+            // With the whole answer in hand the stop came too late: a completed call, not a stop.
+            if (response is null)
             {
                 canceled = true;
                 error = "Stopped by the user.";
             }
         }
-        catch (LlmProviderException ex)
+        catch (Exception ex)
         {
             failed = true;
-            error = ex.HttpStatus is { } s
-                ? $"Provider returned HTTP {s}: {Truncate(ex.ErrorPayload, 2000)}"
-                : $"{ex.Message}{(ex.ErrorPayload is not null ? " — " + Truncate(ex.ErrorPayload, 2000) : "")}";
-        }
-        // A provider timeout surfaces as a TaskCanceledException even though the
-        // user did not cancel — treat it as a failed call, not a stop.
-        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
-        {
-            failed = true;
-            error = ex is OperationCanceledException
-                ? "The model request timed out."
-                : ex.Message;
+            error = LlmErrors.Describe(ex);
         }
 
         stopwatch.Stop();
 
         // ── Persist the assistant turn (partial on cancel, per §4.2) ────────────
         int? assistantMessageId = null;
-        var fullContent = contentBuilder.ToString(); // raw model output (the envelope) — logged as-is
+        // The model's answer (the envelope), logged as-is. The finished answer wins over the pieces:
+        // only with the whole text can a lone </think> be told from the reply.
+        var fullContent = response?.Text ?? contentBuilder.ToString();
+        var reasoning = response is not null ? response.Reasoning
+            : reasoningBuilder.Length > 0 ? reasoningBuilder.ToString() : null;
+        var usage = response?.Usage;
         var completed = !canceled && !failed;
         // §4.7: the stored / shown reply is the envelope's "reply" only. A partial (stop /
         // failure) keeps whatever reply text had streamed; a garbled envelope never loses
@@ -489,6 +456,7 @@ public sealed class ChatService
         var replyText = envelope.Reply;
         var notes = new List<string>();
         if (completed && fullContent.Length > 0 && !envelope.Valid) notes.Add("EnvelopeInvalid");
+        if (response is not null) notes.AddRange(response.Notes); // e.g. a parameter the server refused
         var moodChanged = false;
         var remembered = 0;
         PersonaTraits.Summary? traitSummary = null;
@@ -503,7 +471,7 @@ public sealed class ChatService
                 Conversation = conversation,
                 Role = MessageRole.Assistant,
                 Content = replyText,
-                Reasoning = reasoningBuilder.Length > 0 ? reasoningBuilder.ToString() : null,
+                Reasoning = reasoning,
                 IsComplete = !canceled && !failed,
                 CreatedAt = DateTime.UtcNow,
             };
@@ -523,7 +491,7 @@ public sealed class ChatService
                     try
                     {
                         var wanted = envelope.Memories.Take(_maxMemories).ToList();
-                        var written = await MemoryWriter.StoreAsync(_db, provider, preset.EmbeddingModel,
+                        var written = await MemoryWriter.StoreAsync(_db, embeddings, preset.EmbeddingModel,
                             bot.Id, userId, wanted, assistant.Id, _dedupThreshold, _supersedeThreshold, ct);
                         remembered = written.Stored.Count;
                         notes.Add($"Remembered {written.Stored.Count} of {envelope.Memories.Count} " +
@@ -560,7 +528,7 @@ public sealed class ChatService
         // ── Interaction log — every call, success or failure (§4.4) ─────────────
         var requestBody = System.Text.Json.JsonSerializer.Serialize(
             requestMessages
-                .Select(m => new { role = m.Role.ToString().ToLowerInvariant(), content = m.Content })
+                .Select(m => new { role = m.Role.ToString().ToLowerInvariant(), content = m.Text })
                 .ToList());
 
         var interaction = new LlmInteraction
@@ -573,12 +541,12 @@ public sealed class ChatService
             Model = preset.GenerationModel,
             Endpoint = string.IsNullOrWhiteSpace(preset.BaseEndpoint) ? "(default)" : preset.BaseEndpoint,
             RequestBody = requestBody,
-            Reasoning = reasoningBuilder.Length > 0 ? reasoningBuilder.ToString() : null,
+            Reasoning = reasoning,
             ResponseContent = fullContent.Length > 0 ? fullContent : error,
-            PromptTokens = promptTokens,
-            CompletionTokens = completionTokens,
-            TotalTokens = totalTokens,
-            FinishReason = finishReason,
+            PromptTokens = usage?.InputTokens,
+            CompletionTokens = usage?.OutputTokens,
+            TotalTokens = usage?.Total,
+            FinishReason = response?.RawFinishReason,
             Failed = failed || canceled,
             FailureReason = error,
             Notes = notes.Count > 0 ? string.Join("; ", notes) : null,
@@ -616,9 +584,9 @@ public sealed class ChatService
             canceled,
             failed,
             error,
-            promptTokens,
-            completionTokens,
-            totalTokens,
+            usage?.InputTokens,
+            usage?.OutputTokens,
+            usage?.Total,
             recalled.Select(m => m.Memory.Id).ToArray(),
             conversation.Mood,
             moodChanged,
@@ -627,14 +595,14 @@ public sealed class ChatService
     }
 
     /// <summary>History budget: keep the newest messages, drop oldest first (§5.5).</summary>
-    private static List<LlmChatMessage> DropOldestOverBudget(List<LlmChatMessage> history, int maxTokens)
+    private static List<LlmMessage> DropOldestOverBudget(List<LlmMessage> history, int maxTokens)
     {
         if (maxTokens <= 0) return history;
         var used = 0;
-        var kept = new List<LlmChatMessage>();
+        var kept = new List<LlmMessage>();
         for (var i = history.Count - 1; i >= 0; i--)
         {
-            var tokens = PromptAssembly.EstimateTokens(history[i].Content);
+            var tokens = PromptAssembly.EstimateTokens(history[i].Text ?? "");
             if (used + tokens > maxTokens && kept.Count > 0) break;
             used += tokens;
             kept.Insert(0, history[i]);

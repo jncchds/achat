@@ -148,7 +148,7 @@ public sealed class EvolutionHandler : IWorkHandler
     {
         public required AppDbContext Db { get; init; }
         public required Bot Bot { get; init; }
-        public required ILlmProvider Provider { get; init; }
+        public required ILlmChatClient Chat { get; init; }
         public required string Model { get; init; }
         public required List<string> Directives { get; init; }
         public required int MaxChars { get; init; }
@@ -193,18 +193,7 @@ public sealed class EvolutionHandler : IWorkHandler
         }
 
         var model = string.IsNullOrWhiteSpace(preset.UtilityModel) ? preset.GenerationModel : preset.UtilityModel;
-        var provider = _factory.Create(new LlmPresetConfig
-        {
-            Provider = preset.Provider,
-            Endpoint = preset.BaseEndpoint,
-            ApiKey = apiKey,
-            GenerationModel = preset.GenerationModel,
-            UtilityModel = preset.UtilityModel,
-            EmbeddingModel = preset.EmbeddingModel,
-            Temperature = preset.Temperature,
-            MaxTokens = preset.MaxTokens,
-            TimeoutMs = preset.TimeoutMs ?? 120_000,
-        });
+        var chat = _factory.CreateChatClient(LlmPresetConfig.From(preset, apiKey));
 
         // ── Input budget ───────────────────────────────────────────────────────
         // The fixed part (instructions + core + directives) counts against the budget;
@@ -230,7 +219,7 @@ public sealed class EvolutionHandler : IWorkHandler
 
         var run = new Run
         {
-            Db = db, Bot = bot, Provider = provider, Model = model, Directives = directives,
+            Db = db, Bot = bot, Chat = chat, Model = model, Directives = directives,
             MaxChars = maxChars,
             MaxOutputTokens = _config.GetValue("Evolution:MaxTokens", 4096),
             ClipChars = Math.Max(maxChars, available * 3), // one legacy prose item can never exceed the budget on its own
@@ -318,12 +307,12 @@ public sealed class EvolutionHandler : IWorkHandler
         var bot = run.Bot;
         var preset = bot.Preset!;
         var brief = BuildBrief(bot.CorePersona, run.Directives, chunk, run.MaxChars, range.Min, range.Max);
-        var requestMessages = new List<LlmChatMessage>
+        var requestMessages = new List<LlmMessage>
         {
-            new(MessageRole.System, SystemPrompt),
-            new(MessageRole.User, brief),
+            LlmMessage.System(SystemPrompt),
+            LlmMessage.User(brief),
         };
-        var request = new LlmChatRequest
+        var request = new LlmRequest
         {
             Messages = requestMessages,
             Model = run.Model,
@@ -336,14 +325,14 @@ public sealed class EvolutionHandler : IWorkHandler
         bool failed = false, shrinkable = false;
         int? httpStatus = null;
         List<string>? merged = null;
-        LlmCompletion? completion = null;
+        LlmResponse? completion = null;
         run.Calls++;
 
         try
         {
-            completion = await run.Provider.ChatAsync(request, ct);
-            rawResponse = completion.Content?.Trim() ?? "";
-            if (completion.FinishReason == "length")
+            completion = await run.Chat.CompleteAsync(request, ct);
+            rawResponse = completion.Text;
+            if (completion.IsTruncated)
             {
                 // Cut off at the output cap (a reasoning model spends it thinking). The content, if
                 // any, is incomplete — never parse it.
@@ -353,12 +342,12 @@ public sealed class EvolutionHandler : IWorkHandler
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-        catch (LlmProviderException ex)
+        catch (LlmException ex)
         {
             failed = true;
             httpStatus = ex.HttpStatus;
-            shrinkable = TokenLimits.IsContextLengthError(ex);
-            failure = ex.HttpStatus is { } s ? $"Provider returned HTTP {s}: {Truncate(ex.ErrorPayload, 2000)}" : ex.Message;
+            shrinkable = ex.Kind == LlmErrorKind.ContextTooLong;
+            failure = LlmErrors.Describe(ex);
             if (shrinkable)
                 failure += " — the prompt exceeds the model's context window; lower Evolution:MaxInputTokens.";
         }
@@ -370,8 +359,7 @@ public sealed class EvolutionHandler : IWorkHandler
 
         if (!failed)
         {
-            // Strip inline reasoning before parsing (§4.4 keeps the raw response).
-            merged = PersonaTraits.ParseConsolidation(TokenLimits.StripThinking(rawResponse), run.MaxChars);
+            merged = PersonaTraits.ParseConsolidation(rawResponse!, run.MaxChars);
             if (merged is null)
             {
                 failed = true;
@@ -400,11 +388,12 @@ public sealed class EvolutionHandler : IWorkHandler
             Model = run.Model,
             Endpoint = string.IsNullOrWhiteSpace(preset.BaseEndpoint) ? "(default)" : preset.BaseEndpoint,
             RequestBody = SerializeRequest(requestMessages),
+            Reasoning = completion?.Reasoning,
             ResponseContent = rawResponse ?? failure,
-            PromptTokens = completion?.PromptTokens,
-            CompletionTokens = completion?.CompletionTokens,
-            TotalTokens = completion?.TotalTokens,
-            FinishReason = completion?.FinishReason,
+            PromptTokens = completion?.Usage?.InputTokens,
+            CompletionTokens = completion?.Usage?.OutputTokens,
+            TotalTokens = completion?.Usage?.Total,
+            FinishReason = completion?.RawFinishReason,
             Failed = failed,
             HttpStatus = httpStatus,
             FailureReason = failure,
@@ -454,8 +443,8 @@ public sealed class EvolutionHandler : IWorkHandler
     private static string Truncate(string? s, int max) =>
         s is null ? "" : (s.Length <= max ? s : s[..max] + "…");
 
-    private static string SerializeRequest(IReadOnlyList<LlmChatMessage> messages) =>
+    private static string SerializeRequest(IReadOnlyList<LlmMessage> messages) =>
         System.Text.Json.JsonSerializer.Serialize(messages
-            .Select(m => new { role = m.Role.ToString().ToLowerInvariant(), content = m.Content })
+            .Select(m => new { role = m.Role.ToString().ToLowerInvariant(), content = m.Text })
             .ToList());
 }

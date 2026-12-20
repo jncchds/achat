@@ -286,7 +286,7 @@ Fields:
 
 | Field | Notes |
 |---|---|
-| Provider type | `Ollama`, `OpenAI`, `OpenAICompatible`, `GoogleAIStudio` — all four exist as strategy classes in abook and carry over |
+| Provider type | `Ollama`, `OpenAI`, `OpenAICompatible`, `GoogleAIStudio` — see §4.1 |
 | Base endpoint | Blank permitted for providers with a well-known default (e.g. OpenAI) |
 | API key | Blank permitted for providers that don't need one (e.g. local Ollama). Stored encrypted — see §7.3 |
 | Generation model | The chat/completion model — the bot's actual voice |
@@ -320,19 +320,28 @@ carries the detail. Transient failures are retried with backoff (§4.5).
 
 ### 4.1 Abstraction `[DECIDED]`
 
-Bots never talk to a provider SDK directly. A provider abstraction sits between them —
-one interface, one implementation per provider type. All provider-specific request/response
-shaping, error mapping, and streaming-event normalisation lives behind it.
+Bots never talk to a provider directly. Every model call goes through
+[Allm](https://github.com/jncchds/ALLM), a library shared with abook and its siblings. Allm owns
+the wire formats, timeouts, retries, parameter fallback (a parameter the server refuses is dropped
+and the call repeated), reasoning extraction and error classification. AChat holds no provider
+code: **a missing feature belongs in Allm**, not here.
 
-`[DECIDED]` — interface surface (implemented as `AChat.Core.Interfaces.ILlmProvider`):
+`[DECIDED]` — `AChat.Core.Interfaces.ILlmProviderFactory` maps a preset to Allm clients:
 
-- `ChatAsync(request, CancellationToken)` → non-streaming completion
-- `StreamChatAsync(request, CancellationToken)` → `IAsyncEnumerable<Chunk>`
-- `EmbedAsync(texts, CancellationToken)` → vectors
-- `ListModelsAsync(CancellationToken)` → model catalogue for the "Load models" button
+- `CreateChatClient` → `ILlmChatClient` (`CompleteAsync`, `StreamAsync`)
+- `CreateEmbeddingClient` → `ILlmEmbeddingClient`, used only through `EmbedTextsAsync`: it sends the
+  text as is, without Allm's task prefix, because the stored vectors were made that way (§5.7)
+- `CreateModelLister` → `ILlmModelLister` for the "Load models" button
 
-Plus a factory (`ILlmProviderFactory`) that builds a provider from a preset's stored
-configuration, and a typed `LlmProviderException` carrying HTTP status + error payload.
+| Family | API | Blank endpoint means |
+|---|---|---|
+| `OpenAICompatible` | OpenAI-shaped `/v1` | `https://api.openai.com/v1` |
+| `OpenAI` | OpenAI | `https://api.openai.com/v1` |
+| `Ollama` | Ollama's own `/api` (a saved `/v1` address still works) | `http://host.docker.internal:11434` |
+| `GoogleAIStudio` | Gemini's own API; embeddings stay on its OpenAI layer, which made the stored vectors | Google's public address |
+
+Failures are `LlmException` with a `Kind` (`ContextTooLong`, `Busy`, …), the HTTP status and the
+provider's error body (capped at 2000 characters).
 
 ### 4.2 Streaming `[DECIDED]`
 
@@ -406,7 +415,8 @@ debuggability outweigh the storage cost. The log remains admin-scoped (§2.5.3).
   1000 ms, doubling per attempt, capped), up to `MaxRetries` extra attempts (default **2**).
   **Non-transient 4xx is never retried** — it is surfaced immediately. A user stop is never
   retried and propagates as a cancel, not a failure.
-- **Timeouts** — per-preset `TimeoutMs` (default 120 s).
+- **Timeouts** — per-preset `TimeoutMs` (default 120 s): the whole call; for a stream, the wait for
+  the first piece and the longest silence between two, never the whole reply.
 - **What the user sees** — after retries are exhausted (or on a non-transient error), a single
   failure notice appears in chat (`chat.failed`) with the HTTP status and the provider's
   message; there is no mid-stream retry. The interaction log records the terminal status.
@@ -414,7 +424,7 @@ debuggability outweigh the storage cost. The log remains admin-scoped (§2.5.3).
 - **Token limits in background passes** — consolidation (§2.4) and the rolling summary
   (§5.3) bound their prompt by an input budget (`Evolution:MaxInputTokens`,
   `Chat:SummaryMaxInputTokens`) and split longer input into chunks/steps. A context-length
-  rejection (HTTP 400/413/422 with a context-window message) or `finish_reason=length` is
+  rejection (`LlmErrorKind.ContextTooLong`) or `finish_reason=length` is
   deterministic — the same request fails again — so the pass shrinks its input once and
   otherwise fails **permanently**: the work item dead-letters on that attempt (§12b) with a
   reason that names the setting to change. Any other failure keeps the normal retry path.
@@ -1066,7 +1076,7 @@ system **admin** manages accounts.
 | Project | Contents |
 |---|---|
 | `AChat.Core` | Domain models and interfaces (`IBotRepository`, `ILlmProviderFactory`, `IVectorStoreService`, …) |
-| `AChat.Infrastructure` | EF `AppDbContext`, repositories, LLM provider factory + strategies, pgvector service, migrations |
+| `AChat.Infrastructure` | EF `AppDbContext`, repositories, LLM provider factory (Allm), pgvector service, migrations |
 | `AChat.Api` | Controllers, SignalR hub, `Program.cs`, hosted services |
 | `AChat.Tests` | Tests |
 | `src/achat-ui` | React 19 + TypeScript + Vite SPA |
@@ -1329,7 +1339,7 @@ different enough that carrying books along costs more than it saves.
 | `Sidebar` + `SidebarBtn` / `SidebarDivider` / `SidebarSection` | `src/abook-ui/src/components/Sidebar.tsx` | Generic already — takes `children` and `bottomChildren` |
 | Per-section layout pattern | `src/abook-ui/src/layouts/` | `BookListLayout` / `BookLayout` / `LibraryLayout` is precisely "each page has its own navigation" |
 | pgvector service | `src/ABook.Infrastructure/VectorStore/PgvectorVectorStoreService.cs` | Re-scope from `BookId` to `(BotId, UserId)` |
-| LLM provider factory + strategies | `src/ABook.Infrastructure/Llm/` | `Ollama`, `OpenAI`, `OpenAICompatible`, `GoogleAIStudio` strategies already exist |
+| LLM provider factory | `src/ABook.Infrastructure/Llm/` | Both apps now call models through Allm (§4.1) |
 | Presets page and editor | `src/abook-ui/src/pages/Presets.tsx`, `src/config/providers.ts` | Nearly AChat's §3 spec already |
 | Dockerfile + docker-compose | repo root | See §10 |
 | Project layout | `src/ABook.{Core,Infrastructure,Agents,Api}` | See §8 |
@@ -1599,8 +1609,8 @@ container shape inherited from abook (§8, §10, §11a) · the §2.4 personality
 layers, creator-only evolution, versioned, per-bot switch — implemented in Phase 5 ·
 generation parameters on the preset in v1 (§2.4) · user timezone captured at login **and**
 set explicitly (§5.9) · §5 memory initial values as config (§5.10) · `AGENTS.md` written;
-this document stays the spec (§11a) · **Phase 7**: all four providers are OpenAI-shaped and
-share one implementation (§3, §4.1) · **Phase 8**: two roles admin/user (§7.4), admin can
+this document stays the spec (§11a) · **Phase 7**: all four providers work; since the
+switch to Allm each uses its own API (§3, §4.1) · **Phase 8**: two roles admin/user (§7.4), admin can
 disable/reset/delete users with self-lockout and audit-log guards (§7.4), per-bot kill switch
 + usage quota + per-user usage visibility (§2.5), interaction-log retention via a background
 worker (§4.4), transient-failure retry with backoff (§4.5), non-root container, accessibility

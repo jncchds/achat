@@ -1,5 +1,25 @@
 # Release notes
 
+## Unreleased — model calls through Allm
+
+- **All model calls now go through [Allm](https://github.com/jncchds/ALLM)**, the
+  library AChat shares with abook; AChat's own provider client is gone. Presets and
+  stored memories keep working as they are. What changes in use:
+  - Ollama and Google AI Studio presets use those providers' own APIs. An
+    **Ollama** preset that points at another kind of server (LM Studio, vLLM…)
+    must be changed to **OpenAICompatible**, and so must a **Google AI Studio** one.
+  - A parameter the server refuses is dropped and the call repeated; the
+    interaction log notes it.
+  - Reasoning written inside the reply (`<think>…`) is shown and logged as
+    reasoning, not as part of the reply. Summaries and consolidations log it too.
+  - The preset's timeout now also covers silence in the middle of a reply, so a
+    stalled stream ends with an error instead of hanging.
+  - Once a provider reports a spent daily quota, calls with that key and model stop for
+    a while instead of repeating a request that can't succeed.
+- **Building from source needs a GitHub token** with `read:packages` (README,
+  *Quick start*). The Docker Hub image needs nothing.
+- `Microsoft.Bcl.Cryptography` raised to 10.0.16 (CVE-2026-128145).
+
 ## Unreleased — background passes under token limits
 
 - **Trait consolidation and summaries no longer fail on long input.** Both passes

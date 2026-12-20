@@ -240,18 +240,27 @@ public static class PromptAssembly
     /// message: several production backends (vLLM/SGLang chat templates) reject
     /// system messages mid-conversation.
     /// </summary>
-    public static List<LlmChatMessage> BuildHistoryMessages(
+    public static List<LlmMessage> BuildHistoryMessages(
         IEnumerable<Message> messages,
         TimeSpan gapThreshold)
     {
-        var result = new List<LlmChatMessage>();
+        var result = new List<LlmMessage>();
         DateTime? prev = null;
         foreach (var m in messages)
         {
             var prefix = prev is { } p && m.CreatedAt - p > gapThreshold
                 ? FormatGapMarker(m.CreatedAt - p) + "\n"
                 : "";
-            result.Add(new LlmChatMessage(m.Role, prefix + m.Content));
+            result.Add(new LlmMessage
+            {
+                Role = m.Role switch
+                {
+                    MessageRole.System => LlmRole.System,
+                    MessageRole.Assistant => LlmRole.Assistant,
+                    _ => LlmRole.User,
+                },
+                Text = prefix + m.Content,
+            });
             prev = m.CreatedAt;
         }
         return result;

@@ -1,6 +1,6 @@
 namespace AChat.Core.Models;
 
-/// <summary>Provider families. All four are OpenAI-shaped and registered as strategies.</summary>
+/// <summary>Provider families. The factory maps each one to an Allm endpoint (§4.1).</summary>
 public enum LlmProvider
 {
     Ollama,

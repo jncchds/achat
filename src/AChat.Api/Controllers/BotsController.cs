@@ -16,8 +16,10 @@ namespace AChat.Api.Controllers;
 [ApiController]
 [Authorize]
 [Route("api/bots")]
-public class BotsController(AppDbContext db, IConfiguration? config = null) : ControllerBase
+public class BotsController(AppDbContext db, IConfiguration? config = null, AccessRequestService? accessRequests = null) : ControllerBase
 {
+    private readonly AccessRequestService requests = accessRequests ?? new AccessRequestService(db);
+
     private int _userId => int.Parse(User.FindFirst("sub")!.Value);
 
     [HttpGet]
@@ -59,7 +61,9 @@ public class BotsController(AppDbContext db, IConfiguration? config = null) : Co
         var bot = await _VisibleBotAsync(id);
         if (bot is null) return NotFound();
         var last = await LastMessageByBotAsync([id]);
-        return Ok(ToDto(bot, last.GetValueOrDefault(id)));
+        var telegram = await db.TelegramBots.AsNoTracking()
+            .Where(t => t.BotId == id && t.Enabled).Select(t => t.Username).FirstOrDefaultAsync();
+        return Ok(ToDto(bot, last.GetValueOrDefault(id)) with { TelegramUsername = telegram });
     }
 
     [HttpPost]
@@ -416,6 +420,7 @@ public class BotsController(AppDbContext db, IConfiguration? config = null) : Co
             Reasoning = bot.ShowThinking ? m.Reasoning : null,
             IsComplete = m.IsComplete,
             CreatedAt = m.CreatedAt,
+            Source = m.Source,
         }).ToList());
     }
 
@@ -461,54 +466,28 @@ public class BotsController(AppDbContext db, IConfiguration? config = null) : Co
 
     /// <summary>Approve a pending request — creates the <see cref="BotAccess"/> grant (§2.5).</summary>
     [HttpPost("{id:int}/share/requests/{rid:int}/approve")]
-    public async Task<ActionResult<BotShareDto>> ApproveRequest(int id, int rid)
-    {
-        var bot = await _OwnedBotAsync(id);
-        if (bot is null) return NotFound();
-
-        var req = await db.AccessRequests.FirstOrDefaultAsync(r => r.Id == rid && r.BotId == id);
-        if (req is null) return NotFound();
-        if (req.Status != AccessRequestStatus.Pending)
-            return BadRequest(new { message = "Only a pending request can be approved." });
-
-        req.Status = AccessRequestStatus.Approved;
-        req.DecidedAt = DateTime.UtcNow;
-        req.DecidedById = _userId;
-
-        // Grant access (idempotent against the (BotId, UserId) unique index).
-        var hasAccess = await db.BotAccesses.AnyAsync(a => a.BotId == id && a.UserId == req.RequesterId);
-        if (!hasAccess)
-        {
-            db.BotAccesses.Add(new BotAccess
-            {
-                BotId = id,
-                UserId = req.RequesterId,
-                Role = AccessRole.User,
-                GrantedAt = DateTime.UtcNow,
-                InviteCode = req.InviteCode,
-            });
-        }
-        await db.SaveChangesAsync();
-        return Ok(await BuildShareDtoAsync(bot));
-    }
+    public Task<ActionResult<BotShareDto>> ApproveRequest(int id, int rid) => DecideRequest(id, rid, approve: true);
 
     /// <summary>Reject a pending request (§2.5). The requester may re-request later.</summary>
     [HttpPost("{id:int}/share/requests/{rid:int}/reject")]
-    public async Task<ActionResult<BotShareDto>> RejectRequest(int id, int rid)
+    public Task<ActionResult<BotShareDto>> RejectRequest(int id, int rid) => DecideRequest(id, rid, approve: false);
+
+    /// <summary>The same decision the owner's Telegram buttons make (Telegram bridge §2.3).</summary>
+    private async Task<ActionResult<BotShareDto>> DecideRequest(int id, int rid, bool approve)
     {
         var bot = await _OwnedBotAsync(id);
         if (bot is null) return NotFound();
 
-        var req = await db.AccessRequests.FirstOrDefaultAsync(r => r.Id == rid && r.BotId == id);
-        if (req is null) return NotFound();
-        if (req.Status != AccessRequestStatus.Pending)
-            return BadRequest(new { message = "Only a pending request can be rejected." });
-
-        req.Status = AccessRequestStatus.Rejected;
-        req.DecidedAt = DateTime.UtcNow;
-        req.DecidedById = _userId;
-        await db.SaveChangesAsync();
-        return Ok(await BuildShareDtoAsync(bot));
+        var (state, _) = await requests.DecideAsync(rid, _userId, approve, botId: id);
+        return state switch
+        {
+            AccessRequestService.DecideState.Done => Ok(await BuildShareDtoAsync(bot)),
+            AccessRequestService.DecideState.AlreadyDecided => BadRequest(new
+            {
+                message = $"Only a pending request can be {(approve ? "approved" : "rejected")}.",
+            }),
+            _ => NotFound(),
+        };
     }
 
     /// <summary>

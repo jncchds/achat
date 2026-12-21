@@ -66,6 +66,14 @@ export default function AppLayout() {
             </span>
           )}
         </NavLink>
+        <NavLink to="/telegram" className="nav-link" end>
+          {({ isActive }) => (
+            <span className={`sidebar-btn${isActive ? ' active' : ''}`}>
+              <span className="s-icon">✈</span>
+              <span className="s-label">Telegram</span>
+            </span>
+          )}
+        </NavLink>
         {isAdmin && (
           <>
             <NavLink to="/admin" className="nav-link" end>

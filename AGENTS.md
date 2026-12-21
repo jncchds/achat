@@ -51,8 +51,9 @@ src/achat-ui/             React 19 + TypeScript + Vite SPA (plain CSS, Grove pal
   `smoke.mjs` (Playwright, headless), `sigtest.mjs` (SignalR client), `phase3.mjs`
   (needs a real model), `phase4.mjs` (bot memories), `phase5-mock.mjs` (turn envelope),
   `traits.mjs` (trait list), `phase6.mjs` (sharing), `phase7-verify.mjs`,
-  `phase8-verify.mjs`, `workqueue.mjs` (dead-letter + retry), and `detached-chat.mjs` /
-  `hub-reattach.mjs`; `mockllm.mjs` is an OpenAI-compatible mock that answers with
+  `phase8-verify.mjs`, `workqueue.mjs` (dead-letter + retry), `detached-chat.mjs` /
+  `hub-reattach.mjs`, and `telegram.mjs` / `telegram-ui.mjs` (Telegram bridge, against
+  the mock Bot API `mocktelegram.mjs` on `18998` — instance env in the script header); `mockllm.mjs` is an OpenAI-compatible mock that answers with
   envelopes (`[[remember:…]]`, `[[trait:…]]`, `[[retire:ID]]` markers in the user's
   message) and keeps a request log. Run against the containerized app at
   `http://localhost:5001` (admin/admin bootstrap); the phase scripts point at a

@@ -87,6 +87,10 @@ builder.Services.AddHttpContextAccessor();
 
 // ── Chat + prompt assembly (§5.5, §5.9) ─────────────────────────────────────────
 builder.Services.AddScoped<ChatService>();
+// In-flight runs of every transport (web hub + Telegram bridge), one per (bot, user) (§4.2).
+builder.Services.AddSingleton<ChatRunCoordinator>();
+// Access requests (§2.5) — one code path for the web and Telegram (Telegram bridge §2.3).
+builder.Services.AddScoped<AccessRequestService>();
 
 // ── Memory retrieval (§5.4) ──────────────────────────────────────────────────
 builder.Services.AddSingleton(MemoryRetriever.FromConfiguration(builder.Configuration));
@@ -99,6 +103,16 @@ builder.Services.AddScoped<IWorkProducer, SummaryProducer>();
 builder.Services.AddScoped<IWorkHandler, EvolutionHandler>();
 builder.Services.AddScoped<IWorkHandler, SummaryHandler>();
 builder.Services.AddHostedService<WorkQueueService>();
+
+// ── Telegram bridge (docs/telegram.md): bot links poll Telegram, an outbox delivers,
+//    the run observer adds "typing…" and failure notices for Telegram turns.
+builder.Services.AddSingleton<AChat.Api.Services.Telegram.TelegramApi>();
+builder.Services.AddSingleton<AChat.Api.Services.Telegram.TelegramBotRegistry>();
+builder.Services.AddSingleton<AChat.Api.Services.Telegram.TelegramTokenProtector>();
+builder.Services.AddScoped<AChat.Api.Services.Telegram.TelegramUpdateHandler>();
+builder.Services.AddSingleton<IChatRunObserver, AChat.Api.Services.Telegram.TelegramRunObserver>();
+builder.Services.AddHostedService<AChat.Api.Services.Telegram.TelegramHostService>();
+builder.Services.AddHostedService<AChat.Api.Services.Telegram.TelegramOutboxSender>();
 
 // ── Interaction-log retention (§4.4, Phase 8) — periodic pruning of the audit log
 builder.Services.AddHostedService<InteractionRetentionService>();

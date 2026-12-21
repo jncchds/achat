@@ -112,6 +112,8 @@ public sealed record BotDto
     public bool Suspended { get; init; }
     /// <summary>Usage quota cap in interactions; null/0 = unlimited (§12a, §2.5).</summary>
     public int? MaxInteractions { get; init; }
+    /// <summary>The linked Telegram bot's @username (no @), when linked and enabled — single-bot reads only.</summary>
+    public string? TelegramUsername { get; init; }
 }
 
 /// <summary>Owner's settings for usage controls (partial update — null = unchanged).</summary>
@@ -323,6 +325,8 @@ public sealed record MessageDto
     public string? Reasoning { get; init; }
     public bool IsComplete { get; init; } = true;
     public DateTime CreatedAt { get; init; }
+    /// <summary>Where a user turn was written (web or Telegram).</summary>
+    public MessageSource Source { get; init; }
 }
 
 // ── Interactions (§4.4) ─────────────────────────────────────────────────────────
@@ -391,4 +395,66 @@ public sealed record WorkItemDto
     public string? LastFailure { get; init; }
     public DateTime CreatedAt { get; init; }
     public DateTime UpdatedAt { get; init; }
+}
+
+// ── Telegram bridge (docs/telegram.md) ──────────────────────────────────────────
+
+/// <summary>The owner's view of a bot link. The token itself is never returned (§7.3).</summary>
+public sealed record TelegramBotLinkDto
+{
+    public bool ServerEnabled { get; init; }
+    public bool Linked { get; init; }
+    public string? Username { get; init; }
+    public string? Url { get; init; }
+    public bool Enabled { get; init; }
+    public string? LastError { get; init; }
+    public DateTime? LastErrorAt { get; init; }
+    public DateTime? LinkedAt { get; init; }
+}
+
+/// <summary>Set or change the token (non-empty) and/or switch polling. Empty token = unchanged.</summary>
+public sealed record TelegramBotLinkRequest
+{
+    public string? Token { get; init; }
+    public bool? Enabled { get; init; }
+}
+
+public sealed record TelegramBotRefDto
+{
+    public int BotId { get; init; }
+    public string BotName { get; init; } = "";
+    public string Username { get; init; } = "";
+    public string Url { get; init; } = "";
+}
+
+public sealed record TelegramAccountDto
+{
+    public bool ServerEnabled { get; init; }
+    public bool Linked { get; init; }
+    public string? TelegramUsername { get; init; }
+    public string? TelegramName { get; init; }
+    public DateTime? LinkedAt { get; init; }
+    /// <summary>Bots on Telegram that this user can talk to.</summary>
+    public IReadOnlyList<TelegramBotRefDto> Bots { get; init; } = [];
+}
+
+public sealed record TelegramLinkStartDto
+{
+    public DateTime ExpiresAt { get; init; }
+    /// <summary>One deep link per bot; any one of them links the account.</summary>
+    public IReadOnlyList<TelegramBotRefDto> Links { get; init; } = [];
+}
+
+public sealed record TelegramOutboxDto
+{
+    public int Id { get; init; }
+    public int BotId { get; init; }
+    public string? BotName { get; init; }
+    public TelegramOutboxKind Kind { get; init; }
+    public TelegramOutboxOp Op { get; init; }
+    public TelegramOutboxStatus Status { get; init; }
+    public int Attempts { get; init; }
+    public DateTime NextTryAt { get; init; }
+    public string? LastFailure { get; init; }
+    public DateTime CreatedAt { get; init; }
 }

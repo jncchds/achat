@@ -28,5 +28,8 @@ public class Message
     /// </summary>
     public DateTime CreatedAt { get; set; }
 
+    /// <summary>Where a user turn was written — the web or Telegram (Telegram bridge §3).</summary>
+    public MessageSource Source { get; set; } = MessageSource.Web;
+
     public Conversation Conversation { get; set; } = null!;
 }

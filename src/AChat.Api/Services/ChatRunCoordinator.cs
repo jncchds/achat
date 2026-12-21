@@ -28,6 +28,14 @@ public sealed class ChatRun
     public int? UserMessageId { get; set; }
     public readonly System.Text.StringBuilder Content = new();
     public readonly System.Text.StringBuilder Reasoning = new();
+
+    internal readonly TaskCompletionSource Saved = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>
+    /// Completes once the user's turn is on the record (or the run ended without one —
+    /// refused, failed early). The Telegram bridge confirms an update only after this.
+    /// </summary>
+    public Task UserTurnSaved => Saved.Task;
 }
 
 /// <summary>
@@ -129,6 +137,7 @@ public sealed class ChatRunCoordinator(
         public Task Started(int messageId, string? userContent)
         {
             run.UserMessageId = messageId;
+            run.Saved.TrySetResult();
             owner.Relay(run, "chat.started", new
             {
                 botId = run.BotId,
@@ -218,6 +227,7 @@ public sealed class ChatRunCoordinator(
             finally
             {
                 _active.TryRemove(new KeyValuePair<(int, int), ChatRun>((run.BotId, run.UserId), run));
+                run.Saved.TrySetResult();
                 Notify(o => o.OnFinished(run, result, error));
                 run.Cts.Dispose();
             }

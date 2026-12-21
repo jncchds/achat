@@ -1,4 +1,5 @@
 using AChat.Api.Dtos;
+using AChat.Api.Services;
 using AChat.Core.Models;
 using AChat.Infrastructure.Data;
 using Microsoft.AspNetCore.Authorization;
@@ -16,8 +17,10 @@ namespace AChat.Api.Controllers;
 [ApiController]
 [Authorize]
 [Route("api/access")]
-public class AccessController(AppDbContext db) : ControllerBase
+public class AccessController(AppDbContext db, AccessRequestService? accessRequests = null) : ControllerBase
 {
+    private readonly AccessRequestService requests = accessRequests ?? new AccessRequestService(db);
+
     private int _userId => int.Parse(User.FindFirst("sub")!.Value);
 
     /// <summary>
@@ -34,71 +37,34 @@ public class AccessController(AppDbContext db) : ControllerBase
         if (bot is null)
             return NotFound(new { message = "That code is not recognised. Check it with the bot's creator." });
 
-        // The creator needs no request.
-        if (bot.OwnerId == _userId)
-            return Conflict(new { message = "You created this bot — no request needed." });
-
-        // Already granted — nothing to request.
-        if (await db.BotAccesses.AnyAsync(a => a.BotId == bot.Id && a.UserId == _userId))
-            return Conflict(new AccessRequestResponseDto
+        var (state, request) = await requests.RequestAsync(bot, _userId, MessageSource.Web, code);
+        return state switch
+        {
+            // The creator needs no request.
+            AccessRequestService.RequestState.IsOwner =>
+                Conflict(new { message = "You created this bot — no request needed." }),
+            // Already granted — nothing to request.
+            AccessRequestService.RequestState.AlreadyHasAccess => Conflict(new AccessRequestResponseDto
             {
                 State = "already",
                 BotId = bot.Id,
                 BotName = bot.Name,
                 Request = null,
-            });
-
-        var existing = await db.AccessRequests
-            .FirstOrDefaultAsync(r => r.BotId == bot.Id && r.RequesterId == _userId);
-
-        AccessRequest request;
-        string state;
-        var now = DateTime.UtcNow;
-
-        if (existing is null)
-        {
-            request = new AccessRequest
+            }),
+            _ => Ok(new AccessRequestResponseDto
             {
-                BotId = bot.Id,
-                RequesterId = _userId,
-                Status = AccessRequestStatus.Pending,
-                InviteCode = code,
-                CreatedAt = now,
-            };
-            db.AccessRequests.Add(request);
-            state = "pending";
-        }
-        else if (existing.Status == AccessRequestStatus.Pending)
-        {
-            // One live request per (bot, user) — already waiting on the admin.
-            return Ok(new AccessRequestResponseDto
-            {
-                State = "pending",
+                // One live request per (bot, user) — "pending" when already waiting on the admin;
+                // a rejected request is re-opened.
+                State = state switch
+                {
+                    AccessRequestService.RequestState.Reopened => "reopened",
+                    _ => "pending",
+                },
                 BotId = bot.Id,
                 BotName = bot.Name,
-                Request = ToDto(bot.Name, existing),
-            });
-        }
-        else
-        {
-            // Rejected (or a stale approved-without-grant) → re-open as a fresh request.
-            existing.Status = AccessRequestStatus.Pending;
-            existing.InviteCode = code;
-            existing.CreatedAt = now;
-            existing.DecidedAt = null;
-            existing.DecidedById = null;
-            request = existing;
-            state = "reopened";
-        }
-
-        await db.SaveChangesAsync();
-        return Ok(new AccessRequestResponseDto
-        {
-            State = state,
-            BotId = bot.Id,
-            BotName = bot.Name,
-            Request = ToDto(bot.Name, request),
-        });
+                Request = ToDto(bot.Name, request!),
+            }),
+        };
     }
 
     /// <summary>The caller's access requests across all bots, most recent first (§2.5).</summary>

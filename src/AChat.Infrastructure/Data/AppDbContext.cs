@@ -29,6 +29,11 @@ public class AppDbContext : DbContext, IDataProtectionKeyContext
     public DbSet<BotAccess> BotAccesses => Set<BotAccess>();
     public DbSet<AccessRequest> AccessRequests => Set<AccessRequest>();
     public DbSet<WorkItem> WorkItems => Set<WorkItem>();
+    public DbSet<TelegramBot> TelegramBots => Set<TelegramBot>();
+    public DbSet<TelegramAccount> TelegramAccounts => Set<TelegramAccount>();
+    public DbSet<TelegramLinkToken> TelegramLinkTokens => Set<TelegramLinkToken>();
+    public DbSet<TelegramChat> TelegramChats => Set<TelegramChat>();
+    public DbSet<TelegramOutbox> TelegramOutbox => Set<TelegramOutbox>();
 
     // Data Protection key ring (added by Microsoft.AspNetCore.DataProtection.EntityFrameworkCore).
     public DbSet<DataProtectionKey> DataProtectionKeys => Set<DataProtectionKey>();
@@ -217,6 +222,58 @@ public class AppDbContext : DbContext, IDataProtectionKeyContext
             r.Property(x => x.InviteCode).HasMaxLength(64);
             r.HasOne(x => x.Bot).WithMany().HasForeignKey(x => x.BotId).OnDelete(DeleteBehavior.Cascade);
             r.HasOne(x => x.Requester).WithMany().HasForeignKey(x => x.RequesterId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        // ── Telegram bridge (docs/telegram.md) ────────────────────────────────
+        modelBuilder.Entity<TelegramBot>(t =>
+        {
+            t.ToTable("TelegramBots");
+            t.HasKey(x => x.BotId);
+            t.HasIndex(x => x.TelegramBotId).IsUnique();
+            t.Property(x => x.TokenEncrypted).HasColumnType("bytea").IsRequired();
+            t.Property(x => x.Username).HasMaxLength(64).IsRequired();
+            t.Property(x => x.LastError).HasMaxLength(1000);
+            t.HasOne(x => x.Bot).WithOne().HasForeignKey<TelegramBot>(x => x.BotId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<TelegramAccount>(t =>
+        {
+            t.ToTable("TelegramAccounts");
+            t.HasKey(x => x.UserId);
+            t.HasIndex(x => x.TelegramUserId).IsUnique();
+            t.Property(x => x.TelegramUsername).HasMaxLength(64);
+            t.Property(x => x.TelegramName).HasMaxLength(200);
+            t.HasOne(x => x.User).WithOne().HasForeignKey<TelegramAccount>(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<TelegramLinkToken>(t =>
+        {
+            t.ToTable("TelegramLinkTokens");
+            t.HasIndex(x => x.TokenHash).IsUnique();
+            t.HasIndex(x => x.UserId);
+            t.Property(x => x.TokenHash).HasMaxLength(64).IsRequired();
+            t.HasOne(x => x.User).WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<TelegramChat>(t =>
+        {
+            t.ToTable("TelegramChats");
+            t.HasIndex(x => new { x.BotId, x.UserId }).IsUnique();
+            t.HasIndex(x => x.UserId);
+            t.HasOne(x => x.Bot).WithMany().HasForeignKey(x => x.BotId).OnDelete(DeleteBehavior.Cascade);
+            t.HasOne(x => x.User).WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<TelegramOutbox>(t =>
+        {
+            t.ToTable("TelegramOutbox");
+            t.HasIndex(x => new { x.Status, x.BotId, x.ChatId, x.Id });
+            t.HasIndex(x => x.AccessRequestId);
+            t.Property(x => x.Text).HasMaxLength(8192).IsRequired();
+            t.Property(x => x.LastFailure).HasMaxLength(2000);
+            t.HasOne<Bot>().WithMany().HasForeignKey(x => x.BotId).OnDelete(DeleteBehavior.Cascade);
+            t.HasOne(x => x.Message).WithMany().HasForeignKey(x => x.MessageId).OnDelete(DeleteBehavior.SetNull);
+            t.HasOne<AccessRequest>().WithMany().HasForeignKey(x => x.AccessRequestId).OnDelete(DeleteBehavior.SetNull);
         });
     }
 }

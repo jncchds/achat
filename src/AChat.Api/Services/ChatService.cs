@@ -1,3 +1,4 @@
+using AChat.Api.Services.Telegram;
 using AChat.Core;
 using AChat.Core.Interfaces;
 using AChat.Core.Models;
@@ -28,6 +29,7 @@ public sealed class ChatService
     private readonly int _moodMinMinutes;
     private readonly TraitLimits _traitLimits;
     private readonly int _cooldownHours;
+    private readonly bool _telegram;
 
     public sealed record ChatRunResult(
         int UserMessageId,
@@ -64,6 +66,7 @@ public sealed class ChatService
         _moodMinMinutes = config.GetValue("Turn:MoodMinMinutes", 30);
         _traitLimits = TraitLimits.From(config);
         _cooldownHours = config.GetValue("Evolution:CooldownHours", 12);
+        _telegram = config.GetValue("Telegram:Enabled", true);
     }
 
     /// <summary>
@@ -137,9 +140,14 @@ public sealed class ChatService
             Role = MessageRole.User,
             Content = content,
             CreatedAt = DateTime.UtcNow,
+            Source = source,
         };
         _db.Messages.Add(userMessage);
         conversation.LastMessageAt = userMessage.CreatedAt;
+        // One timeline, two windows: a web turn is quoted into the user's Telegram chat
+        // with this bot, committed together with the turn (Telegram bridge §3.1).
+        if (source == MessageSource.Web && _telegram)
+            await TelegramMirror.QueueEchoAsync(_db, botId, userId, userMessage);
         await _db.SaveChangesAsync();
 
         // The user's turn is on the record — the client can now show the run as started.
@@ -510,6 +518,9 @@ public sealed class ChatService
             };
             _db.Messages.Add(assistant);
             conversation.LastMessageAt = assistant.CreatedAt;
+            // The reply (or the partial) goes to Telegram too, whichever side asked (§3.2).
+            if (_telegram)
+                await TelegramMirror.QueueReplyAsync(_db, bot, userId, assistant, canceled, failed);
             await _db.SaveChangesAsync();
             assistantMessageId = assistant.Id;
 

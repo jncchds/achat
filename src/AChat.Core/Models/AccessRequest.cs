@@ -17,6 +17,9 @@ public class AccessRequest
 
     public DateTime CreatedAt { get; set; }
 
+    /// <summary>Where the request was made: the invite code on the web, or /request in Telegram (§2.3).</summary>
+    public MessageSource Source { get; set; } = MessageSource.Web;
+
     public DateTime? DecidedAt { get; set; }
     public int? DecidedById { get; set; }
 

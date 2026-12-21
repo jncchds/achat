@@ -158,6 +158,19 @@ flow, and no single-use bookkeeping — the approval step carries all the securi
    access screen, and a **rejected** user may request again (re-submitting the code re-opens
    their request as pending). One live request per `(bot, user)` is enforced.
 
+### 2.6 Telegram bridge `[DECIDED — implemented; spec in docs/telegram.md]`
+
+A second transport for the same timelines. A user links their **account** to a Telegram
+account (one-time deep link); a bot's **owner** links the bot to a Telegram bot of its own
+(BotFather token, encrypted like API keys). The Telegram chat and the web chat are the same
+`(BotId, UserId)` timeline: Telegram-written turns stream live into open web tabs, web turns
+are quoted into Telegram followed by the reply. Unlinked Telegram accounts get a refusal and
+cost nothing; linked ones get exactly the access this section grants, checked on every
+message. A run is one per (bot, user) across transports, refused identically on both sides.
+`/request` asks for access from Telegram, and the owner approves or rejects with buttons in
+Telegram — the same code path as the web. Delivery goes through a durable outbox. Full
+design, data model, config and verification: [`docs/telegram.md`](telegram.md).
+
 ### 2.3 Conversation shape `[DECIDED]`
 
 **One continuous timeline per `(BotId, UserId)`.** No threads, no branching, no separate
@@ -342,8 +355,9 @@ configuration, and a typed `LlmProviderException` carrying HTTP status + error p
 
 `[DECIDED]` (v1):
 
-- **Event schema**: `chat.started {botId, messageId}` (sent as soon as the user's turn is
-  persisted, before streaming begins), `chat.delta {delta}`, `chat.reasoning {delta}`,
+- **Event schema**: `chat.started {botId, messageId, retry, source, userContent?, createdAt}`
+  (sent as soon as the user's turn is persisted, before streaming begins; the text and source
+  let a tab that didn't start the run show the turn — §2.6), `chat.delta {delta}`, `chat.reasoning {delta}`,
   `chat.completed {assistantMessageId, content, complete, promptTokens, completionTokens,
   totalTokens, recalledMemoryIds}`, `chat.stopped {}`, `chat.failed {message}`.
   Hub methods: `SendAsync(botId, content)`, `RetryLastAsync(botId)`, `StopAsync(botId)`,
@@ -355,7 +369,9 @@ configuration, and a typed `LlmProviderException` carrying HTTP status + error p
   in-flight run (`ReattachAsync`) and receive the tail. Relay callbacks are best-effort:
   a dead watcher never fails or cancels the run.
 - **One run per (bot, user).** A second send while a run is in flight is refused, so two
-  tabs cannot double-spend the key.
+  tabs cannot double-spend the key. Runs live in `ChatRunCoordinator`, shared by the hub and
+  the Telegram bridge (§2.6); events go to the SignalR group of the (bot, user), so every
+  open tab streams the run, whoever started it.
 - **Stop is explicit.** `StopAsync` cancels the in-flight call; the partial is persisted
   as an assistant message with `IsComplete = false`, and the interaction is logged as
   cancelled ("Stopped by the user."). If the model had already finished and only the tail
@@ -1477,6 +1493,11 @@ who is spending the key, and decide whether the bot's chain of thought is shown 
 (`ShowThinking`, off by default); the audit log prunes itself on a retention window;
 transient LLM failures are retried with backoff; the container runs as a non-root user.
 **Shipped.**
+
+### Telegram bridge — done (2026-12-21)
+
+Account and bot linking, two-way mirroring, access requests with owner approval in
+Telegram, durable delivery. See §2.6 and [`docs/telegram.md`](telegram.md) §7.
 
 ### Later, explicitly not v1
 

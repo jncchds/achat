@@ -82,6 +82,14 @@ with the `ACHAT_` prefix and .NET nested-key convention (`ACHAT_Section__Key`):
 | `Work__MaxAttempts` | `5` | Failed attempts before a work item dead-letters |
 | `Work__BaseDelaySeconds` | `60` | First retry delay; doubles per attempt (±10% jitter) |
 | `Work__MaxDelaySeconds` | `3600` | Retry-delay cap |
+| `Telegram__Enabled` | `true` | Telegram bridge on/off (polling and delivery); bots are linked by their owners in the UI ([docs/telegram.md](docs/telegram.md)) |
+| `Telegram__ApiBaseUrl` | `https://api.telegram.org` | Bot API base (the E2E points it at the mock) |
+| `Telegram__PollTimeoutSeconds` | `50` | Long-poll hold for `getUpdates` |
+| `Telegram__ReconcileSeconds` | `10` | How often the poller re-reads bot links (changes made in the app apply at once) |
+| `Telegram__LinkTokenMinutes` | `10` | Lifetime of an account-link token |
+| `Telegram__SendTickMs` | `1000` | Outbox sender pass interval |
+| `Telegram__MaxAttempts` | `8` | Failed sends before an outbox row is dead (Admin → Telegram delivery) |
+| `Telegram__OutboxRetentionDays` | `7` | Sent/dead outbox rows are kept this long |
 
 ## Development workflow
 
@@ -154,8 +162,21 @@ needs the mock): `-e ACHAT_Work__TickSeconds=2 -e ACHAT_Work__MaxAttempts=3
 -e ACHAT_Evolution__CooldownHours=0`. The script flips a preset's endpoint dead, then to
 the mock. `traits.mjs` must run **without** `Evolution__CooldownHours=0`.
 
+**Telegram bridge.** `telegram.mjs` (API level, 49 checks: linking, the access rule,
+two-way mirroring, one run across transports, `/request` with owner Approve/Reject,
+429/403 handling) and `telegram-ui.mjs` (browser: two tabs stream one turn, a Telegram turn
+shows live, the new screens) run against the mock Bot API (`node
+scripts/e2e/mocktelegram.mjs`, port 18998) plus the mock LLM, on an instance started with
+`--add-host host.docker.internal:host-gateway
+-e ACHAT_Telegram__ApiBaseUrl=http://host.docker.internal:18998
+-e ACHAT_Telegram__PollTimeoutSeconds=1 -e ACHAT_Telegram__ReconcileSeconds=1
+-e ACHAT_Telegram__SendTickMs=200` (details in the script header). `SHOTS=<dir>` saves
+screenshots from `telegram-ui.mjs`.
+
 Other scripts: `detached-chat.mjs` and `hub-reattach.mjs` (a run survives the page
-leaving / re-attaches mid-reply), `interactions-check.mjs`, `theme-check.mjs`.
+leaving / re-attaches mid-reply; `ACHAT_BASE`, `PRESET_ID`, and for `hub-reattach` `MOCK=1`
+to slow the mock down so there is a reply to re-attach to), `interactions-check.mjs`,
+`theme-check.mjs`.
 
 The mock LLM (`node scripts/e2e/mockllm.mjs [port]`, default 18999) serves
 `/v1/models`, `/v1/chat/completions` (purpose-aware replies) and `/v1/embeddings`
@@ -232,6 +253,12 @@ src/
 - **Turn envelope (§4.7)** ✅ one structured reply per turn: mood (damped), bot-written
   memories, and bot-written trait changes, replacing the separate extraction and
   prose-evolution passes — see *How a turn works*
+- **Telegram bridge (§2.6)** ✅ a bot's owner connects it to a Telegram bot of its own;
+  users link their Telegram account with a one-time link. The Telegram chat and the web
+  chat are one conversation (web turns are quoted into Telegram, Telegram turns stream
+  live into every open tab), one reply at a time across both, unlinked Telegram users
+  refused, `/request` + owner Approve/Reject buttons in Telegram, durable delivery with
+  an admin dead-letter view — see [`docs/telegram.md`](docs/telegram.md)
 
 ## Backing up
 

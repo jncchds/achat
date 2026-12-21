@@ -87,6 +87,8 @@ builder.Services.AddHttpContextAccessor();
 
 // ── Chat + prompt assembly (§5.5, §5.9) ─────────────────────────────────────────
 builder.Services.AddScoped<ChatService>();
+// In-flight runs of every transport (web hub + Telegram bridge), one per (bot, user) (§4.2).
+builder.Services.AddSingleton<ChatRunCoordinator>();
 
 // ── Memory retrieval (§5.4) ──────────────────────────────────────────────────
 builder.Services.AddSingleton(MemoryRetriever.FromConfiguration(builder.Configuration));

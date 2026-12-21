@@ -102,7 +102,8 @@ public sealed class ChatService
         Func<int, Task> onStart,
         Func<string, Task> onContentDelta,
         Func<string, Task> onReasoningDelta,
-        CancellationToken ct)
+        CancellationToken ct,
+        MessageSource source = MessageSource.Web)
     {
         content = content.Trim();
         if (content.Length == 0)

@@ -112,7 +112,11 @@ export interface Message {
   reasoning: string | null
   isComplete: boolean
   createdAt: string
+  /** Where a user turn was written (Telegram bridge). */
+  source?: MessageSource
 }
+
+export type MessageSource = 'Web' | 'Telegram'
 
 export interface Interaction {
   id: number

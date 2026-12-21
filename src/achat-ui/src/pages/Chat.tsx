@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { HubConnectionBuilder, LogLevel, type HubConnection } from '@microsoft/signalr'
-import { apiError, getBot, getMessages, getMood, getToken, type Bot, type Message } from '../api'
+import { apiError, getBot, getMessages, getMood, getToken, type Bot, type Message, type MessageSource } from '../api'
 import Avatar from '../components/Avatar'
 import { useAuth } from '../hooks/useAuth'
 
@@ -20,6 +20,8 @@ interface UiMsg {
   remembered?: number
   /** Trait changes the bot made this turn — creator only (§4.7). */
   traitChanges?: { added: string[]; retired: string[] }
+  /** Where a user turn was written (web or Telegram). */
+  source?: MessageSource
 }
 
 function toUiMsg(m: Message): UiMsg {
@@ -31,6 +33,7 @@ function toUiMsg(m: Message): UiMsg {
     complete: m.isComplete,
     at: m.createdAt,
     recalled: [],
+    source: m.source,
   }
 }
 
@@ -79,6 +82,21 @@ export default function Chat() {
       .withAutomaticReconnect()
       .build()
 
+    // A run this tab didn't start — another tab, or a message sent in Telegram:
+    // show the user's turn (fresh turns only) and adopt the stream that follows.
+    conn.on('chat.started', (m: { retry: boolean; source: MessageSource; userContent?: string | null; createdAt: string }) => {
+      if (streamingKey.current) return // our own run — the bubble is already there
+      const key = `a${Date.now()}`
+      streamingKey.current = key
+      setBusy(true)
+      setMsgs(prev => [
+        ...prev.filter(p => p.key !== 'greeting'),
+        ...(!m.retry && m.userContent
+          ? [{ key: `u${Date.now()}`, role: 'User' as const, content: m.userContent, reasoning: '', complete: true, at: m.createdAt, source: m.source }]
+          : []),
+        { key, role: 'Assistant', content: '', reasoning: '', complete: false, streaming: true, at: m.createdAt },
+      ])
+    })
     conn.on('chat.delta', (m: { delta: string }) => {
       patchStreaming(d => ({ ...d, content: d.content + m.delta }))
     })
@@ -254,7 +272,8 @@ export default function Chat() {
             <div className="msg-head">
               {m.role === 'Assistant'
                 ? <><Avatar name={bot.name} url={bot.avatarUrl} size="sm" /> {bot.name}</>
-                : <>{user?.displayName ?? 'you'} · {new Date(m.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</>}
+                : <>{user?.displayName ?? 'you'} · {new Date(m.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    {m.source === 'Telegram' && <span className="msg-source" title="Sent from Telegram"> · via Telegram</span>}</>}
             </div>
             <div className="msg-bubble">
               {m.role === 'Assistant' && m.streaming && m.content === '' && m.reasoning === '' && (

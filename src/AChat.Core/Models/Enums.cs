@@ -65,3 +65,10 @@ public enum AccessRequestStatus
     Approved,
     Rejected,
 }
+
+/// <summary>Which transport a user turn or access request came from (Telegram bridge).</summary>
+public enum MessageSource
+{
+    Web,
+    Telegram,
+}

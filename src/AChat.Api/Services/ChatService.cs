@@ -1,3 +1,4 @@
+using AChat.Api.Services.Mcp;
 using AChat.Api.Services.Telegram;
 using Allm.Output;
 using AChat.Core;
@@ -31,6 +32,7 @@ public sealed class ChatService
     private readonly TraitLimits _traitLimits;
     private readonly int _cooldownHours;
     private readonly bool _telegram;
+    private readonly McpToolbox? _tools;
 
     public sealed record ChatRunResult(
         int UserMessageId,
@@ -46,11 +48,14 @@ public sealed class ChatService
         string? Mood = null,
         bool MoodChanged = false,
         int Remembered = 0,
-        PersonaTraits.Summary? TraitChanges = null);
+        PersonaTraits.Summary? TraitChanges = null,
+        int ToolCalls = 0);
 
     public ChatService(AppDbContext db, ILlmProviderFactory factory, IApiKeyProtector keys,
-        MemoryRetriever memories, IConfiguration config, ILogger<ChatService> log)
+        MemoryRetriever memories, IConfiguration config, ILogger<ChatService> log,
+        McpToolbox? tools = null)
     {
+        _tools = tools;
         _db = db;
         _factory = factory;
         _keys = keys;
@@ -107,7 +112,8 @@ public sealed class ChatService
         Func<string, Task> onContentDelta,
         Func<string, Task> onReasoningDelta,
         CancellationToken ct,
-        MessageSource source = MessageSource.Web)
+        MessageSource source = MessageSource.Web,
+        Func<ToolStatus, Task>? onTool = null)
     {
         content = content.Trim();
         if (content.Length == 0)
@@ -155,8 +161,11 @@ public sealed class ChatService
         if (onStart is not null) await SafeRelay(() => onStart(userMessage.Id));
 
         return await RunGenerationAsync(bot, userId, conversation, userMessage,
-            onContentDelta, reasoning, ct);
+            onContentDelta, reasoning, onTool, ct);
     }
+
+    /// <summary>A tool call in progress, for the chat's status line (docs/mcp-book.md §3.3).</summary>
+    public sealed record ToolStatus(string Tool, string? Connection);
 
     /// <summary>
     /// "Try again" (§12b): re-run generation for the last user message that has no
@@ -178,7 +187,8 @@ public sealed class ChatService
         Func<int, Task> onStart,
         Func<string, Task> onContentDelta,
         Func<string, Task> onReasoningDelta,
-        CancellationToken ct)
+        CancellationToken ct,
+        Func<ToolStatus, Task>? onTool = null)
     {
         var bot = await ResolveBotAsync(botId, userId);
         await EnsureUsableAsync(bot);
@@ -224,7 +234,7 @@ public sealed class ChatService
         if (onStart is not null) await SafeRelay(() => onStart(target.Id));
 
         return await RunGenerationAsync(bot, userId, conversation, target,
-            onContentDelta, reasoning, ct);
+            onContentDelta, reasoning, onTool, ct);
     }
 
     /// <summary>
@@ -293,6 +303,7 @@ public sealed class ChatService
         Bot bot, int userId, Conversation conversation, Message userMessage,
         Func<string, Task> onContentDelta,
         Func<string, Task> onReasoningDelta,
+        Func<ToolStatus, Task>? onTool,
         CancellationToken ct)
     {
         var preset = bot.Preset;
@@ -395,13 +406,12 @@ public sealed class ChatService
         requestMessages.Add(LlmMessage.User(
             (returnGap is null ? "" : returnGap + "\n") + userMessage.Content));
 
-        var request = new LlmRequest
-        {
-            Messages = requestMessages,
-            Model = preset.GenerationModel,
-            Temperature = preset.Temperature,
-            MaxTokens = preset.MaxTokens,
-        };
+        // ── MCP tools (docs/mcp-book.md §3.3): tool rounds first, the envelope last ──
+        var notes = new List<string>();
+        await using var tools = await ToolsForTurnAsync(bot, userId, notes, ct);
+        var maxToolRounds = tools is null ? 0 : _tools!.MaxToolRounds;
+        if (tools is not null)
+            requestMessages[0] = LlmMessage.System(systemBlock + "\n" + PromptAssembly.BuildToolInstructions());
 
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         var contentBuilder = new System.Text.StringBuilder();
@@ -416,44 +426,99 @@ public sealed class ChatService
 
         bool canceled = false, failed = false;
         string? error = null;
+        int? inputTokens = null, outputTokens = null; // summed over the rounds
+        var toolRounds = 0;
 
-        try
+        while (true)
         {
-            await foreach (var chunk in chat.StreamAsync(request, ct))
+            // Each round streams; a round that ends in tool calls is answered and the model
+            // goes again. Past the round limit the tools stay defined (the history holds
+            // calls) but the model may not call them.
+            var request = new LlmRequest
             {
-                if (chunk.TextDelta is { } text)
+                Messages = requestMessages,
+                Model = preset.GenerationModel,
+                Temperature = preset.Temperature,
+                MaxTokens = preset.MaxTokens,
+                Tools = tools?.Definitions,
+                ToolChoice = tools is not null && toolRounds >= maxToolRounds ? LlmToolChoice.None : null,
+            };
+            contentBuilder.Clear();
+            streamer = new StreamingJsonField("reply") { PassPlainText = true };
+            response = null;
+            (finished, finishReason) = (false, null);
+
+            try
+            {
+                await foreach (var chunk in chat.StreamAsync(request, ct))
                 {
-                    contentBuilder.Append(text);
-                    var replyDelta = streamer.Push(text);
-                    if (!relayedAny) replyDelta = replyDelta.TrimStart(); // a plain answer keeps its leading blanks
-                    relayedAny |= replyDelta.Length > 0;
-                    if (replyDelta.Length > 0) await SafeRelay(() => onContentDelta(replyDelta));
+                    if (chunk.TextDelta is { } text)
+                    {
+                        contentBuilder.Append(text);
+                        var replyDelta = streamer.Push(text);
+                        if (!relayedAny) replyDelta = replyDelta.TrimStart(); // a plain answer keeps its leading blanks
+                        relayedAny |= replyDelta.Length > 0;
+                        if (replyDelta.Length > 0) await SafeRelay(() => onContentDelta(replyDelta));
+                    }
+                    if (chunk.ReasoningDelta is { } thought)
+                    {
+                        reasoningBuilder.Append(thought);
+                        await SafeRelay(() => onReasoningDelta(thought));
+                    }
+                    // Some servers name a finish reason and then go on writing.
+                    if (chunk.FinishReason is not null) (finished, finishReason) = (true, chunk.RawFinishReason);
+                    else if (chunk.TextDelta is not null || chunk.ReasoningDelta is not null) (finished, finishReason) = (false, null);
+                    if (chunk.Completed is not null) (response, finished, finishReason) = (chunk.Completed, true, chunk.Completed.RawFinishReason);
                 }
-                if (chunk.ReasoningDelta is { } thought)
-                {
-                    reasoningBuilder.Append(thought);
-                    await SafeRelay(() => onReasoningDelta(thought));
-                }
-                // Some servers name a finish reason and then go on writing.
-                if (chunk.FinishReason is not null) (finished, finishReason) = (true, chunk.RawFinishReason);
-                else if (chunk.TextDelta is not null || chunk.ReasoningDelta is not null) (finished, finishReason) = (false, null);
-                if (chunk.Completed is not null) (response, finished, finishReason) = (chunk.Completed, true, chunk.Completed.RawFinishReason);
             }
-        }
-        // Only the tail was lost (a stop or a dropped connection): a completed call, without usage (§4.2).
-        catch (Exception ex) when (finished)
-        {
-            _log.LogDebug(ex, "The stream ended early after the model had finished (bot {BotId})", bot.Id);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            canceled = true;
-            error = "Stopped by the user.";
-        }
-        catch (Exception ex)
-        {
-            failed = true;
-            error = LlmErrors.Describe(ex);
+            // Only the tail was lost (a stop or a dropped connection): a completed call, without usage (§4.2).
+            catch (Exception ex) when (finished)
+            {
+                _log.LogDebug(ex, "The stream ended early after the model had finished (bot {BotId})", bot.Id);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                canceled = true;
+                error = "Stopped by the user.";
+            }
+            catch (Exception ex)
+            {
+                failed = true;
+                error = LlmErrors.Describe(ex);
+            }
+
+            if (response?.Usage is { } u)
+            {
+                if (u.InputTokens is { } i) inputTokens = (inputTokens ?? 0) + i;
+                if (u.OutputTokens is { } o) outputTokens = (outputTokens ?? 0) + o;
+            }
+            if (canceled || failed || tools is null || response is not { ToolCalls.Count: > 0 }) break;
+            if (toolRounds >= maxToolRounds)
+            {
+                notes.Add($"ToolCallsIgnored: {response.ToolCalls.Count} past the round limit");
+                break;
+            }
+
+            toolRounds++;
+            if (relayedAny) notes.Add($"ToolRoundText: round {toolRounds} showed text before calling tools");
+            if (response.Notes.Count > 0) notes.AddRange(response.Notes);
+            requestMessages.Add(response.ToAssistantMessage());
+            try
+            {
+                foreach (var call in response.ToolCalls)
+                {
+                    if (onTool is not null)
+                        await SafeRelay(() => onTool(new ToolStatus(call.Name, tools.ConnectionOf(call.Name))));
+                    var (result, isError) = await tools.CallAsync(call, toolRounds, ct);
+                    requestMessages.Add(LlmMessage.ToolResult(call.Id, call.Name, result, isError));
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                canceled = true;
+                error = "Stopped by the user.";
+                break;
+            }
         }
 
         stopwatch.Stop();
@@ -463,9 +528,11 @@ public sealed class ChatService
         // The model's answer (the envelope), logged as-is. The finished answer wins over the pieces:
         // only with the whole text can a lone </think> be told from the reply.
         var fullContent = response?.Text ?? contentBuilder.ToString();
-        var reasoning = response is not null ? response.Reasoning
+        var reasoning = response is not null && toolRounds == 0 ? response.Reasoning
             : reasoningBuilder.Length > 0 ? reasoningBuilder.ToString() : null;
-        var usage = response?.Usage;
+        var usage = inputTokens is null && outputTokens is null
+            ? response?.Usage
+            : new LlmUsage(inputTokens, outputTokens);
         var completed = !canceled && !failed;
         // §4.7: the stored / shown reply is the envelope's "reply" only. A partial (stop /
         // failure) keeps whatever reply text had streamed; a garbled envelope never loses
@@ -474,7 +541,6 @@ public sealed class ChatService
             ? TurnEnvelope.Parse(fullContent, streamer.Value)
             : new TurnEnvelope(streamer.IsJson ? streamer.Value : fullContent, false, null, false);
         var replyText = envelope.Reply;
-        var notes = new List<string>();
         if (completed && fullContent.Length > 0 && !envelope.Valid) notes.Add("EnvelopeInvalid");
         if (response is not null) notes.AddRange(response.Notes); // e.g. a parameter the server refused
         var moodChanged = false;
@@ -552,8 +618,15 @@ public sealed class ChatService
         // ── Interaction log — every call, success or failure (§4.4) ─────────────
         var requestBody = System.Text.Json.JsonSerializer.Serialize(
             requestMessages
-                .Select(m => new { role = m.Role.ToString().ToLowerInvariant(), content = m.Text })
-                .ToList());
+                .Select(m => new
+                {
+                    role = m.Role.ToString().ToLowerInvariant(),
+                    content = m.Text,
+                    tool_calls = m.ToolCalls?.Select(c => new { id = c.Id, name = c.Name, arguments = c.ArgumentsJson }).ToList(),
+                    tool_call_id = m.ToolCallId,
+                })
+                .ToList(),
+            LogJson);
 
         var interaction = new LlmInteraction
         {
@@ -576,6 +649,9 @@ public sealed class ChatService
             Notes = notes.Count > 0 ? string.Join("; ", notes) : null,
             RecalledMemoryIds = recalled.Count > 0
                 ? System.Text.Json.JsonSerializer.Serialize(recalled.Select(m => m.Memory.Id).ToArray())
+                : null,
+            ToolCalls = tools is { Calls.Count: > 0 }
+                ? System.Text.Json.JsonSerializer.Serialize(tools.Calls, McpToolbox.JsonOptions)
                 : null,
             CreatedAt = DateTime.UtcNow,
         };
@@ -615,7 +691,29 @@ public sealed class ChatService
             conversation.Mood,
             moodChanged,
             remembered,
-            traitSummary);
+            traitSummary,
+            tools?.Calls.Count ?? 0);
+    }
+
+    private static readonly System.Text.Json.JsonSerializerOptions LogJson = new()
+    {
+        DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
+    };
+
+    /// <summary>The turn's MCP tools, or null. Best-effort: a lookup failure means a turn without tools, noted.</summary>
+    private async Task<McpTurnTools?> ToolsForTurnAsync(Bot bot, int userId, List<string> notes, CancellationToken ct)
+    {
+        if (_tools is null) return null;
+        try
+        {
+            return await _tools.ForTurnAsync(bot, userId, notes, ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            _log.LogWarning(ex, "Loading MCP tools failed for bot {BotId} — continuing without tools", bot.Id);
+            notes.Add("McpFailed: " + ex.Message);
+            return null;
+        }
     }
 
     /// <summary>History budget: keep the newest messages, drop oldest first (§5.5).</summary>

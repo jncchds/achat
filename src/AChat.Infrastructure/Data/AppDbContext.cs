@@ -34,6 +34,7 @@ public class AppDbContext : DbContext, IDataProtectionKeyContext
     public DbSet<TelegramLinkToken> TelegramLinkTokens => Set<TelegramLinkToken>();
     public DbSet<TelegramChat> TelegramChats => Set<TelegramChat>();
     public DbSet<TelegramOutbox> TelegramOutbox => Set<TelegramOutbox>();
+    public DbSet<McpConnection> McpConnections => Set<McpConnection>();
 
     // Data Protection key ring (added by Microsoft.AspNetCore.DataProtection.EntityFrameworkCore).
     public DbSet<DataProtectionKey> DataProtectionKeys => Set<DataProtectionKey>();
@@ -187,6 +188,20 @@ public class AppDbContext : DbContext, IDataProtectionKeyContext
             // The audit log outlives presets: deleting one nulls the reference
             // rather than blocking the deletion (§4.4).
             i.HasOne(x => x.Preset).WithMany().HasForeignKey(x => x.PresetId).OnDelete(DeleteBehavior.SetNull);
+        });
+
+        // ── McpConnection (docs/mcp-book.md §3) ───────────────────────────────
+        modelBuilder.Entity<McpConnection>(c =>
+        {
+            c.ToTable("McpConnections");
+            c.HasIndex(x => new { x.BotId, x.UserId });
+            c.Property(x => x.Name).HasMaxLength(100).IsRequired();
+            c.Property(x => x.Url).HasMaxLength(1000).IsRequired();
+            c.Property(x => x.HeadersEncrypted).HasColumnType("bytea");
+            c.Property(x => x.IsEnabled).HasDefaultValue(true);
+            c.Property(x => x.LastError).HasMaxLength(1000);
+            c.HasOne(x => x.Bot).WithMany().HasForeignKey(x => x.BotId).OnDelete(DeleteBehavior.Cascade);
+            c.HasOne(x => x.User).WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
         });
 
         // ── BotAccess (§2.5) ──────────────────────────────────────────────────

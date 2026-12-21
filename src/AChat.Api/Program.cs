@@ -87,6 +87,10 @@ builder.Services.AddHttpContextAccessor();
 
 // ── Chat + prompt assembly (§5.5, §5.9) ─────────────────────────────────────────
 builder.Services.AddScoped<ChatService>();
+// MCP connections (docs/mcp-book.md §3): the SDK client, header encryption, per-turn tools.
+builder.Services.AddSingleton<AChat.Api.Services.Mcp.IMcpGateway, AChat.Api.Services.Mcp.McpGateway>();
+builder.Services.AddSingleton<AChat.Api.Services.Mcp.McpSecretProtector>();
+builder.Services.AddScoped<AChat.Api.Services.Mcp.McpToolbox>();
 // In-flight runs of every transport (web hub + Telegram bridge), one per (bot, user) (§4.2).
 builder.Services.AddSingleton<ChatRunCoordinator>();
 // Access requests (§2.5) — one code path for the web and Telegram (Telegram bridge §2.3).

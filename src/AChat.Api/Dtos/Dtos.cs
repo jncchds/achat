@@ -371,6 +371,8 @@ public sealed record InteractionDetailDto
     public bool Failed { get; init; }
     public string? FailureReason { get; init; }
     public string? Notes { get; init; }
+    /// <summary>MCP tool calls of the turn, JSON (docs/mcp-book.md §3.3).</summary>
+    public string? ToolCalls { get; init; }
     public DateTime CreatedAt { get; init; }
 }
 
@@ -460,3 +462,44 @@ public sealed record TelegramOutboxDto
     public string? LastFailure { get; init; }
     public DateTime CreatedAt { get; init; }
 }
+
+// ── MCP connections (docs/mcp-book.md §3) ───────────────────────────────────────
+/// <summary>A tool as the server lists it, with whether this connection allows it.</summary>
+public sealed record McpToolDto(string Name, string? Description, bool ReadOnly, bool Destructive, bool Allowed);
+
+/// <summary>
+/// A connection as the browser sees it: header <b>names</b> only, never values. The URL is
+/// left out of bot-level connections shown to non-owners (it may name a private host).
+/// </summary>
+public sealed record McpConnectionDto
+{
+    public int Id { get; init; }
+    public int BotId { get; init; }
+    /// <summary>"bot" (owner, every conversation it is open to) or "conversation" (this user only).</summary>
+    public string Scope { get; init; } = "bot";
+    public string Name { get; init; } = "";
+    public string? Url { get; init; }
+    public IReadOnlyList<string> HeaderNames { get; init; } = [];
+    public bool AvailableToNonOwners { get; init; }
+    public bool IsEnabled { get; init; }
+    /// <summary>The caller may change or delete it.</summary>
+    public bool CanEdit { get; init; }
+    public IReadOnlyList<McpToolDto> Tools { get; init; } = [];
+    public DateTime? RefreshedAt { get; init; }
+    public string? LastError { get; init; }
+    public DateTime? LastErrorAt { get; init; }
+}
+
+public sealed record McpConnectionsDto(bool IsOwner, bool ConversationConnectionsAllowed, IReadOnlyList<McpConnectionDto> Connections);
+
+/// <summary><see cref="Scope"/>: "bot" (owner only) or "conversation".</summary>
+public sealed record McpConnectionCreateRequest(
+    string Scope, string Name, string Url,
+    Dictionary<string, string>? Headers = null, bool AvailableToNonOwners = false);
+
+/// <summary>Every field optional. <see cref="Headers"/>: null keeps the stored ones, an empty object clears them.</summary>
+public sealed record McpConnectionUpdateRequest(
+    string? Name = null, string? Url = null, Dictionary<string, string>? Headers = null,
+    bool? AvailableToNonOwners = null, bool? IsEnabled = null);
+
+public sealed record McpToolsRequest(List<string> Allowed);

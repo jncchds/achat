@@ -147,6 +147,7 @@ export interface InteractionDetail extends Omit<Interaction, 'purpose'> {
   responseContent: string | null
   failureReason: string | null
   notes: string | null
+  toolCalls?: string | null
   recalledMemoryIds: string | null
 }
 
@@ -480,5 +481,42 @@ export const unlinkTelegram = () => http.delete('/api/me/telegram')
 export const listTelegramOutbox = () => http.get<TelegramOutboxRow[]>('/api/admin/telegram/outbox').then(r => r.data)
 export const retryTelegramOutbox = (id: number) => http.post(`/api/admin/telegram/outbox/${id}/retry`)
 export const discardTelegramOutbox = (id: number) => http.delete(`/api/admin/telegram/outbox/${id}`)
+
+// ── MCP connections (docs/mcp-book.md §3) ──────────────────────────────────────
+export interface McpTool { name: string; description: string | null; readOnly: boolean; destructive: boolean; allowed: boolean }
+export interface McpConnection {
+  id: number
+  botId: number
+  /** "bot": the owner's, for every conversation it is open to; "conversation": this user's only. */
+  scope: 'bot' | 'conversation'
+  name: string
+  /** Left out of bot-level connections shown to non-owners. */
+  url: string | null
+  /** Header names only — values never leave the server. */
+  headerNames: string[]
+  availableToNonOwners: boolean
+  isEnabled: boolean
+  canEdit: boolean
+  tools: McpTool[]
+  refreshedAt: string | null
+  lastError: string | null
+  lastErrorAt: string | null
+}
+export interface McpConnections { isOwner: boolean; conversationConnectionsAllowed: boolean; connections: McpConnection[] }
+export interface McpConnectionInput {
+  name?: string
+  url?: string
+  /** null/absent keeps the stored headers; {} clears them. */
+  headers?: Record<string, string> | null
+  availableToNonOwners?: boolean
+  isEnabled?: boolean
+}
+export const listMcp = (botId: number) => http.get<McpConnections>(`/api/bots/${botId}/mcp`).then(r => r.data)
+export const createMcp = (botId: number, body: McpConnectionInput & { scope: 'bot' | 'conversation'; name: string; url: string }) =>
+  http.post<McpConnection>(`/api/bots/${botId}/mcp`, body).then(r => r.data)
+export const updateMcp = (id: number, body: McpConnectionInput) => http.put<McpConnection>(`/api/mcp/${id}`, body).then(r => r.data)
+export const deleteMcp = (id: number) => http.delete(`/api/mcp/${id}`)
+export const refreshMcp = (id: number) => http.post<McpConnection>(`/api/mcp/${id}/refresh`).then(r => r.data)
+export const setMcpTools = (id: number, allowed: string[]) => http.put<McpConnection>(`/api/mcp/${id}/tools`, { allowed }).then(r => r.data)
 
 export { http }

@@ -22,6 +22,10 @@ interface UiMsg {
   traitChanges?: { added: string[]; retired: string[] }
   /** Where a user turn was written (web or Telegram). */
   source?: MessageSource
+  /** The MCP tool being called right now, while streaming (docs/mcp-book.md §3.3). */
+  tool?: string
+  /** How many MCP tool calls the turn made. */
+  toolCalls?: number
 }
 
 function toUiMsg(m: Message): UiMsg {
@@ -103,6 +107,9 @@ export default function Chat() {
     conn.on('chat.reasoning', (m: { delta: string }) => {
       patchStreaming(d => ({ ...d, reasoning: d.reasoning + m.delta }))
     })
+    conn.on('chat.tool', (m: { tool: string; connection?: string | null }) => {
+      patchStreaming(d => ({ ...d, tool: m.connection ? `${m.connection} · ${m.tool}` : m.tool }))
+    })
     // Refresh from the server so ids / partials are canonical (keep the recalled ids
     // — the history endpoint doesn't carry them).
     const refresh = () =>
@@ -115,15 +122,16 @@ export default function Chat() {
             if (last.recalled && last.recalled.length > 0) tail.recalled = last.recalled
             if (last.remembered) tail.remembered = last.remembered
             if (last.traitChanges) tail.traitChanges = last.traitChanges
+            if (last.toolCalls) tail.toolCalls = last.toolCalls
           }
           return server.length ? server : prev
         })
       }).catch(() => {})
 
-    conn.on('chat.completed', (m: { recalledMemoryIds?: number[]; mood?: string | null; remembered?: number; traitChanges?: { added: string[]; retired: string[] } | null }) => {
+    conn.on('chat.completed', (m: { recalledMemoryIds?: number[]; mood?: string | null; remembered?: number; traitChanges?: { added: string[]; retired: string[] } | null; toolCalls?: number }) => {
       const recalled = m?.recalledMemoryIds ?? []
       if (m && 'mood' in m) setMood(m.mood ?? null)
-      patchStreaming(d => ({ ...d, streaming: false, complete: true, recalled, remembered: m?.remembered ?? 0, traitChanges: m?.traitChanges ?? undefined }))
+      patchStreaming(d => ({ ...d, streaming: false, complete: true, recalled, remembered: m?.remembered ?? 0, traitChanges: m?.traitChanges ?? undefined, tool: undefined, toolCalls: m?.toolCalls ?? 0 }))
       streamingKey.current = null
       setBusy(false)
       refresh()
@@ -269,6 +277,7 @@ export default function Chat() {
         )}
         <Link to={`/bots/${id}/memories`} className="btn-ghost btn-sm">🧠 Memories</Link>
         <Link to={`/bots/${id}/settings`} className="btn-ghost btn-sm">⚙️ Personality</Link>
+        <Link to={`/bots/${id}/connections`} className="btn-ghost btn-sm">🔌 Connections</Link>
       </div>
       <div className="chat-scroll" ref={scrollRef}>
         {msgs.map(m => (
@@ -285,6 +294,14 @@ export default function Chat() {
               )}
               {m.content}{m.streaming && m.content !== '' && <span className="cursor" />}
             </div>
+            {m.streaming && m.tool && m.content === '' && (
+              <span className="msg-recalled" aria-live="polite">🔌 looking at {m.tool}…</span>
+            )}
+            {m.role === 'Assistant' && !m.streaming && (m.toolCalls ?? 0) > 0 && (
+              <span className="msg-recalled" title="See the interaction log for what was called">
+                🔌 used {m.toolCalls} {m.toolCalls === 1 ? 'tool' : 'tools'}
+              </span>
+            )}
             {m.reasoning !== '' && (
               <details className="msg-reason">
                 <summary>thinking{m.reasoning.length > 200 ? ` (${m.reasoning.length})` : ''}</summary>

@@ -69,6 +69,13 @@ public class LlmInteraction
     /// </summary>
     public string? Notes { get; set; }
 
+    /// <summary>
+    /// MCP tool calls made during this turn (docs/mcp-book.md §3.3), as a JSON array of
+    /// <c>{ round, connectionId, connection, tool, arguments, resultChars, result, error, ms }</c>.
+    /// Null when no tool was called.
+    /// </summary>
+    public string? ToolCalls { get; set; }
+
     public DateTime CreatedAt { get; set; }
 
     public Bot? Bot { get; set; }

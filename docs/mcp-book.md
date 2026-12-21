@@ -233,12 +233,61 @@ anticipated it; the work table's retry, backoff and dead letter apply as they ar
    - `Event` → the chapter or section brief it belongs to ("must include", her inner line),
      or, when no chapter covers its date yet, a book-chat message asking the co-author to
      add or extend a section.
-3. **Write prose** through abook's book chat: `send_book_chat_message` with a compact
-   instruction built from the new canon ("write / revise chapter N; must include …").
+3. **Write prose** through abook's book chat: `send_book_chat_message` asking it to write
+   chapter N from its brief (§6.1a).
 4. **Decide on proposals** (`apply_book_chat_proposals` / `reject_book_chat_proposals`) by
    the auto-apply policy (§6.3); proposals the policy will not decide become book questions.
 5. **Collect the return channel** (§7): abook conflicts, co-author questions, open planner
    clarifications.
+
+6. **Verify and accept the written chapter** (§6.1b) once abook reports it complete.
+
+### 6.1a Chapter briefs: as detailed as possible `[DECIDED]`
+
+Abook keeps to what a brief says and invents the rest, and what it invents later becomes
+true (§6.1b). So AChat writes the brief with **everything canon holds for the chapter's
+span**, not a summary. Before writing a chapter, BookSync builds its brief from every settled
+canon entry whose `StoryDate` falls in the chapter's span (and the people and places they
+name), and fills every field abook offers:
+
+- **must include**: each event, in order, with who, where, when, and the lines or gestures
+  canon records word for word; each decision and why she made it;
+- **inner line**: what she wants, fears, tells herself and decides in this chapter, from canon
+  and from the owner's workshop notes;
+- **keep out**: anything canon says did *not* happen, anything later than the span, and
+  anything she cannot know yet;
+- **when**: the in-story dates;
+- plus the matching clarifications (rules, current state) and the character and location
+  cards as of the chapter.
+
+Nothing is dropped to save space: abook's brief has no length limit, and a long brief is the
+point. When canon is thin for a span, the brief says so explicitly ("free to invent: …"), so
+abook's inventions land where they are wanted. Briefs are written with `update_chapter` /
+`update_section` and stored on the sync interaction for review.
+
+### 6.1b Verify, correct, accept `[DECIDED]`
+
+When abook finishes a chapter, AChat does not take the prose on faith:
+
+1. **Read** the complete chapter (`get_chapter`).
+2. **Verify** it against canon and the brief (utility model, structured output, logged): every
+   statement that contradicts settled canon, every brief detail missing or changed, every
+   event placed at the wrong time or in front of someone who could not have seen it.
+3. **Correct** what is not true: send the findings to abook's book chat as a revision request
+   for that chapter, then decide on the proposals by the auto-apply policy (§6.3; corrections
+   that only restore canon are always applied). Repeat from step 1 until nothing contradicts
+   canon, at most `Book:MaxVerifyRounds` (3); what is still wrong after that becomes a book
+   question for the owner, and acceptance waits for the answer.
+4. **Accept everything written as happened.** Once the chapter is consistent, BookSync extracts
+   what the chapter established beyond canon — details abook filled in: what she saw, said,
+   felt, the people she met, the weather, the bus she missed — and records each as a
+   **Settled** canon entry with `Origin = Book` and the chapter as its source. From then on it
+   is her life like anything else: in her "your life" block, binding on later chapters.
+
+Accepting is per chapter and recorded (`AcceptedChapterVersion` on the book link's chapter
+map), so a chapter later revised by hand in abook goes through drift (§6.4) and then
+verification again. The §2a rule still holds: briefs are built from canon only, so nothing
+another user said can reach the prose, and nothing extracted from it can come from them.
 
 Every MCP call of a sync is logged like a tool call (§3.3) on an interaction of purpose
 `BookSync`. A sync that fails part-way is safe to repeat: each step is keyed on
@@ -336,8 +385,9 @@ Each step leaves the app runnable and green (`dotnet build`, `dotnet test`, `tsc
 3. **Canon** — table, versions, viewer with history/revert, the `canon` envelope field in the
    owner's conversation, "your life" prompt block, guardrails.
 4. **Workshop** — owner-only timeline, settled canon from agreed turns, all book questions.
-5. **Book link + BookSync + book questions** — linking UI, the work kind, push / write /
-   decide / collect, auto-apply policy, drift, the questions block and `bookAnswers`.
+5. **Book link + BookSync + book questions** — linking UI, the work kind, detailed briefs
+   (§6.1a), write, verify / correct / accept (§6.1b), decide / collect, auto-apply policy,
+   drift, the questions block and `bookAnswers`.
    Against a mock abook MCP first, then a real abook instance. *Done when* includes the §2a
    secret test passing.
 6. **Abook side** (separate project) — book-scoped token, then proposal metadata.

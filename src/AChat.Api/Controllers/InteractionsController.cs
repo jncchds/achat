@@ -92,6 +92,7 @@ public class InteractionsController(AppDbContext db) : ControllerBase
             Failed = i.Failed,
             FailureReason = i.FailureReason,
             Notes = i.Notes,
+            ToolCalls = i.ToolCalls,
             RecalledMemoryIds = i.RecalledMemoryIds,
             CreatedAt = i.CreatedAt,
         });

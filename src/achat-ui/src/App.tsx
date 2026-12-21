@@ -4,6 +4,7 @@ import Login from './pages/Login'
 import Bots from './pages/Bots'
 import BotMemories from './pages/BotMemories'
 import BotSettings from './pages/BotSettings'
+import BotConnections from './pages/BotConnections'
 import Chat from './pages/Chat'
 import Presets from './pages/Presets'
 import Admin from './pages/Admin'
@@ -23,6 +24,7 @@ function Protected() {
         <Route path="/bots/:botId" element={<Chat />} />
         <Route path="/bots/:botId/memories" element={<BotMemories />} />
         <Route path="/bots/:botId/settings" element={<BotSettings />} />
+        <Route path="/bots/:botId/connections" element={<BotConnections />} />
         <Route path="/presets" element={<Presets />} />
         <Route path="/access" element={<Access />} />
         <Route path="/telegram" element={<Telegram />} />

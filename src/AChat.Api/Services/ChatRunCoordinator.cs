@@ -67,7 +67,8 @@ public interface IChatRunObserver
 ///   chat.started   { botId, messageId, retry, source, userContent?, createdAt }
 ///   chat.delta     { delta }
 ///   chat.reasoning { delta }
-///   chat.completed { assistantMessageId, content, complete, promptTokens, completionTokens, totalTokens, recalledMemoryIds, mood, moodChanged, remembered, traitChanges? }
+///   chat.tool      { tool, connection }   — an MCP tool call is starting (docs/mcp-book.md §3.3)
+///   chat.completed { assistantMessageId, content, complete, promptTokens, completionTokens, totalTokens, recalledMemoryIds, mood, moodChanged, remembered, traitChanges?, toolCalls }
 ///   chat.stopped   {}
 ///   chat.failed    { message }
 /// </summary>
@@ -92,7 +93,7 @@ public sealed class ChatRunCoordinator(
     {
         var run = Register(botId, userId, source, retry: false);
         Go(run, (chat, cb, ct) => chat.RunAsync(botId, userId, content,
-            m => cb.Started(m, content), cb.Delta, cb.Reasoning, ct, source));
+            m => cb.Started(m, content), cb.Delta, cb.Reasoning, ct, source, cb.Tool));
         return run;
     }
 
@@ -101,7 +102,7 @@ public sealed class ChatRunCoordinator(
     {
         var run = Register(botId, userId, source, retry: true);
         Go(run, (chat, cb, ct) => chat.RetryLastAsync(botId, userId,
-            m => cb.Started(m, null), cb.Delta, cb.Reasoning, ct));
+            m => cb.Started(m, null), cb.Delta, cb.Reasoning, ct, cb.Tool));
         return run;
     }
 
@@ -157,6 +158,12 @@ public sealed class ChatRunCoordinator(
             return Task.CompletedTask;
         }
 
+        public Task Tool(ChatService.ToolStatus status)
+        {
+            owner.Relay(run, "chat.tool", new { tool = status.Tool, connection = status.Connection });
+            return Task.CompletedTask;
+        }
+
         public Task Reasoning(string d)
         {
             lock (run.Reasoning) run.Reasoning.Append(d);
@@ -209,6 +216,7 @@ public sealed class ChatRunCoordinator(
                         traitChanges = result.TraitChanges is { } tc
                             ? new { added = tc.Added, retired = tc.Retired }
                             : null,
+                        toolCalls = result.ToolCalls,
                     });
                 }
             }

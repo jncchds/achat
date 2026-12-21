@@ -113,6 +113,7 @@ export default function Interactions() {
                           {detail.reasoning && <><div className="hint" style={{ marginTop: '0.5rem' }}>Reasoning</div><pre className="code">{detail.reasoning}</pre></>}
                           {detail.responseContent && <><div className="hint" style={{ marginTop: '0.5rem' }}>Response</div><pre className="code">{detail.responseContent}</pre></>}
                           {detail.notes && <><div className="hint" style={{ marginTop: '0.5rem' }}>Notes (envelope side effects)</div><pre className="code">{detail.notes}</pre></>}
+                          {detail.toolCalls && <><div className="hint" style={{ marginTop: '0.5rem' }}>Tool calls (MCP)</div><pre className="code">{JSON.stringify(JSON.parse(detail.toolCalls), null, 2)}</pre></>}
                           <div className="hint" style={{ marginTop: '0.5rem' }}>
                             Finish: {detail.finishReason ?? '—'} · Tokens {detail.promptTokens}/{detail.completionTokens}/{detail.totalTokens}
                           </div>

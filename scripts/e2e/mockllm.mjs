@@ -154,6 +154,9 @@ const server = http.createServer((req, res) => {
       }
 
       res.writeHead(200, { 'content-type': 'text/event-stream' })
+      // A [[slow]] marker in the user's message streams ~4 words a second (to test busy / stop).
+      const lastText = (parsed.messages || []).slice(-1)[0]?.content || ''
+      const pace = lastText.includes('[[slow]]') ? 250 : 15
       const words = reply.split(' ')
       let i = 0
       const timer = setInterval(() => {
@@ -166,7 +169,7 @@ const server = http.createServer((req, res) => {
           res.end()
           clearInterval(timer)
         }
-      }, 15)
+      }, pace)
       return
     }
 

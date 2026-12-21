@@ -441,6 +441,8 @@ public sealed record TelegramAccountDto
 public sealed record TelegramLinkStartDto
 {
     public DateTime ExpiresAt { get; init; }
+    /// <summary>The same one-time token as a command to send to any AChat bot on Telegram.</summary>
+    public string StartCommand { get; init; } = "";
     /// <summary>One deep link per bot; any one of them links the account.</summary>
     public IReadOnlyList<TelegramBotRefDto> Links { get; init; } = [];
 }

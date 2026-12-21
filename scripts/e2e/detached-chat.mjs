@@ -7,7 +7,9 @@
 
 import { chromium } from 'playwright'
 
-const BASE = 'http://localhost:5001'
+const BASE = process.env.ACHAT_BASE || 'http://localhost:5001'
+// PRESET_ID picks the preset (default 3, a real model); MOCK=1 makes the mock LLM stream slowly.
+const PRESET_ID = parseInt(process.env.PRESET_ID || '3', 10)
 const results = []
 const ok = (name, cond, extra = '') => {
   results.push({ name, cond })
@@ -41,7 +43,7 @@ const api = async (method, path, body) => {
 // ── throwaway bot on preset 3 (OpenRouter) ────────────────────────────────────
 const created = await api('post', '/api/bots', {
   name: 'E2E Detached', corePersona: 'A concise, warm narrator.',
-  speechStyle: 'terse', greeting: null, presetId: 3,
+  speechStyle: 'terse', greeting: null, presetId: PRESET_ID,
 })
 if (!(created.status === 201 || created.status === 200) || !created.body?.id) {
   console.error('create temp bot failed', created.status, created.body)

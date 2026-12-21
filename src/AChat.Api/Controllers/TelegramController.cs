@@ -131,9 +131,10 @@ public class TelegramController(
     public async Task<ActionResult<TelegramLinkStartDto>> StartLink(CancellationToken ct)
     {
         if (!ServerEnabled) return BadRequest(new { message = "Telegram is turned off on this server." });
+        // Deep links for the bots this user can already talk to; the start command works
+        // with any AChat bot on Telegram — someone with no access yet links that way and
+        // then sends it /request (§2.3).
         var bots = await ReachableBotsAsync(ct);
-        if (bots.Count == 0)
-            return BadRequest(new { message = "None of the bots you can talk to is on Telegram yet." });
 
         var now = DateTime.UtcNow;
         // One live token per user: a new one replaces any unused one.
@@ -146,6 +147,7 @@ public class TelegramController(
         return Ok(new TelegramLinkStartDto
         {
             ExpiresAt = expires,
+            StartCommand = "/start lnk_" + token,
             Links = bots.Select(b => b with { Url = BotUrl(b.Username, "lnk_" + token) }).ToList(),
         });
     }

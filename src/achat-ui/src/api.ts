@@ -456,7 +456,7 @@ export interface TelegramAccount {
   linkedAt: string | null
   bots: TelegramBotRef[]
 }
-export interface TelegramLinkStart { expiresAt: string; links: TelegramBotRef[] }
+export interface TelegramLinkStart { expiresAt: string; startCommand: string; links: TelegramBotRef[] }
 export interface TelegramOutboxRow {
   id: number
   botId: number

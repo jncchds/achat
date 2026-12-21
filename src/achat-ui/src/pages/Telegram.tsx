@@ -70,27 +70,41 @@ export default function Telegram() {
         ) : pending ? (
           <>
             <p style={{ marginTop: 0 }}>
-              Open one of these in Telegram and press <b>Start</b>. The link works once and
-              expires at {new Date(pending.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.
+              {pending.links.length > 0
+                ? <>Open one of these in Telegram and press <b>Start</b>.</>
+                : <>Send this to the AChat bot you were given on Telegram:</>}
+              {' '}It works once and expires at {new Date(pending.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.
             </p>
-            <div className="row" style={{ flexWrap: 'wrap', gap: '0.5rem' }}>
-              {pending.links.map(l => (
-                <a key={l.botId} className="btn-primary" href={l.url} target="_blank" rel="noreferrer">
-                  Open @{l.username} ({l.botName})
-                </a>
-              ))}
+            {pending.links.length > 0 && (
+              <div className="row" style={{ flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.75rem' }}>
+                {pending.links.map(l => (
+                  <a key={l.botId} className="btn-primary" href={l.url} target="_blank" rel="noreferrer">
+                    Open @{l.username} ({l.botName})
+                  </a>
+                ))}
+              </div>
+            )}
+            <div className="row" style={{ gap: '0.5rem', alignItems: 'center' }}>
+              <code className="mono" style={{ overflowWrap: 'anywhere' }}>{pending.startCommand}</code>
+              <button className="btn-ghost btn-sm" onClick={() => { navigator.clipboard?.writeText(pending.startCommand).catch(() => {}) }}>
+                Copy
+              </button>
             </div>
+            {pending.links.length > 0 && (
+              <p className="hint">Or send the command above to any AChat bot on Telegram.</p>
+            )}
             <p className="hint" style={{ marginBottom: 0 }}>Waiting for Telegram…</p>
           </>
         ) : (
           <>
             <p style={{ marginTop: 0 }}>Your Telegram account is not linked.</p>
-            <button className="btn-primary" onClick={link} disabled={busy || !account.serverEnabled || account.bots.length === 0}>
+            <button className="btn-primary" onClick={link} disabled={busy || !account.serverEnabled}>
               Link Telegram
             </button>
             {account.bots.length === 0 && account.serverEnabled && (
               <p className="hint" style={{ marginBottom: 0 }}>
-                None of the bots you can talk to is on Telegram yet — a bot's creator connects it in the bot's settings.
+                None of the bots you can talk to is on Telegram yet. If someone gave you an AChat bot's
+                Telegram name, link here, then send that bot <code>/request</code> to ask its creator for access.
               </p>
             )}
           </>

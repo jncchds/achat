@@ -4,7 +4,9 @@
 // Against the containerized app at :5001 (admin/admin); throwaway bot deleted after.
 import { HubConnectionBuilder, LogLevel } from '@microsoft/signalr'
 
-const BASE = 'http://localhost:5001'
+const BASE = process.env.ACHAT_BASE || 'http://localhost:5001'
+// PRESET_ID picks the preset (default 3, a real model); MOCK=1 makes the mock LLM stream slowly.
+const PRESET_ID = parseInt(process.env.PRESET_ID || '3', 10)
 const j = async (method, path, body) => {
   const res = await fetch(BASE + path, {
     method,
@@ -22,12 +24,12 @@ const H = { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/jso
 
 const created = await (await fetch(BASE + '/api/bots', {
   method: 'POST', headers: H,
-  body: JSON.stringify({ name: 'E2E Hub', corePersona: 'A concise narrator.', speechStyle: 'terse', greeting: null, presetId: 3 }),
+  body: JSON.stringify({ name: 'E2E Hub', corePersona: 'A concise narrator.', speechStyle: 'terse', greeting: null, presetId: PRESET_ID }),
 })).json()
 const botId = created.id
 console.log('temp bot', botId)
 
-const LONG = 'Write a detailed 800-word story about a lighthouse keeper, his cat, a storm, and the sea, with a twist at the end.'
+const LONG = 'Write a detailed 800-word story about a lighthouse keeper, his cat, a storm, and the sea, with a twist at the end.' + (process.env.MOCK ? ' [[slow]]' : '')
 
 const conn = new HubConnectionBuilder()
   .withUrl(BASE + '/hubs/chat', { accessTokenFactory: () => token })

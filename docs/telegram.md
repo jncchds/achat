@@ -1,4 +1,4 @@
-# Telegram bridge — plan `[PROPOSED]`
+# Telegram bridge — plan `[DECIDED — not yet implemented]`
 
 A second transport for the same friendships: an AChat user links their **account** to their
 Telegram account, and a bot owner links each AChat **bot** to its own Telegram bot (one AChat
@@ -27,7 +27,7 @@ another way in and another way out.
 |---|---|
 | Telegram account not linked | Polite refusal ("this bot is private — link your Telegram account in AChat → Settings → Telegram"), rate-limited to one per sender per bot per hour. No persistence, no LLM call, no log row. Only `/start lnk_…` (linking) is processed. |
 | Linked, but the AChat user is disabled (`IsActive = false`) | Refusal, same as the web (§7.4). |
-| Linked, no access to this bot | "You don't have access to *{bot}*. Ask its creator for the invite code and request access in AChat." (See open question Q3 for a Telegram-side request.) |
+| Linked, no access to this bot | "You don't have access to *{bot}* yet. Send /request to ask its creator." No turn. `/request` creates an `AccessRequest` (§2.3), same approval gate as an invite code. |
 | Linked, owner or approved `BotAccess` | Normal turn — kill switch and quota apply exactly as on the web (`EnsureUsableAsync`). |
 
 Because the check reads `BotAccess` each time, revoking, disabling or unlinking takes effect on
@@ -39,6 +39,9 @@ the next message. Only private chats are served; group/channel updates are ignor
 ## 2. Linking flows
 
 ### 2.1 Bot link (owner)
+
+Only the bot's **owner** (`Bot.OwnerId`) links it — not other users with access, and not a
+system admin acting on someone else's bot. Ownership is checked on every bot-link endpoint.
 
 1. Bot settings → **Telegram** section → paste the BotFather token.
 2. Server calls `getMe`: the token must be valid, and that Telegram bot must not already be
@@ -72,6 +75,44 @@ without a username and needs no domain set up in BotFather (the Login Widget wou
 The web page learns about a completed link through a SignalR user event (`telegram.linked`)
 or simply by refetching on focus.
 
+### 2.3 Access requests and service messages
+
+The bot speaks for itself in **service messages**: they are not turns, never enter the
+timeline, never reach the model, and are visibly marked (e.g. a leading "⚙" line) so they
+cannot be mistaken for the friend talking. Sent through the outbox (§3.3) as `Kind = Service`.
+
+**Requesting from Telegram.** A linked user without access sends `/request` to the bot. This
+creates an `AccessRequest` exactly as entering the invite code does on the web — the bot's
+public username works like an invite code, and approval still carries all the security (§2.5).
+The existing rules hold: one live request per (bot, user); a rejected user may request again
+(rate-limited: one `/request` per user per bot per hour, so a rejected user can't spam the
+owner); the request's status is visible on the web access screen. Reply: "⚙ Request sent to
+*{owner}*. You'll get a message here when they decide."
+
+**The owner decides in Telegram.** Whenever an `AccessRequest` becomes pending — from
+`/request` *or* from the invite code on the web — and the owner is linked and has a live chat
+with this bot, the bot sends the owner a service message:
+
+> ⚙ **{display name}** (@tg_username, if any) asks to talk to *{bot}*.
+> [ Approve ] [ Reject ]
+
+- Buttons are an inline keyboard; `callback_data` = `ar:<requestId>:a|r` (well under 64 bytes).
+- On a `callback_query` the handler verifies that the presser's linked AChat user **is the
+  bot's owner** (never trusts the button alone), then runs the same approve/reject code the
+  web uses (`BotsController` `…/share/requests/{rid}/approve|reject` — extracted into a shared
+  `AccessRequestService` so both paths are identical).
+- The message is then edited to show the outcome and drop the buttons ("✓ Approved by you" /
+  "✗ Rejected"); a request already decided elsewhere (on the web, or a second tap) answers
+  the callback with "already approved/rejected" and edits the message the same way.
+- The **requester** gets a service message with the outcome when they have a live chat with
+  this bot (always true for `/request`): "⚙ *{owner}* approved your request — say hi!" /
+  "⚙ Your request was declined."
+- If the owner is not linked or has not started the bot, nothing is sent; the web access
+  screen remains the place to decide, as today.
+
+Other service messages: link confirmation (§2.2), refusals (§1), "still answering" (§4.2),
+failures (§3), "paused by its creator" / quota reached (from `EnsureUsableAsync`).
+
 ---
 
 ## 3. Mirroring — one timeline, two windows
@@ -89,12 +130,12 @@ side it came from.
 
 ### 3.1 The echo
 
-A Telegram bot cannot post *as* the user, so a web-originated user message is sent by the bot
+`[DECIDED]` A Telegram bot cannot post *as* the user, so a web-originated user message is sent by the bot
 as a visibly quoted line, e.g. a blockquote headed "✎ You (web)". It is a mirror, not a turn:
 it is never fed back in. Telegram-originated user messages need no echo — they are already in
 the chat.
 
-### 3.2 Replies in Telegram
+### 3.2 Replies in Telegram `[DECIDED — sent when complete]`
 
 - While generating: `sendChatAction typing`, renewed every ~4 s.
 - On completion: the reply is sent as one message (split at 4096 chars on paragraph
@@ -153,8 +194,12 @@ Extract it:
   (typing indicator; the final reply is queued in the outbox).
 - Both `ChatHub.SendAsync` and the Telegram handler start runs through it, so a web send while
   a Telegram turn is running is refused exactly like a second tab today.
-- A Telegram message that arrives while a run is in flight: refused with "still answering —
-  wait or /stop" in v1 (consistent with the web). See Q2.
+- `[DECIDED]` **Same behaviour on both sides.** A message that arrives while a run is in
+  flight is refused, whichever side it comes from and whichever side started the run — not
+  queued. The refusal text comes from the coordinator, so the web error and the Telegram
+  service message say the same thing ("still answering — wait for it to finish, or stop
+  it"). Likewise Stop and Retry act on the one run regardless of origin: `/stop` in Telegram
+  stops a run started on the web, and the web *Stop* stops one started in Telegram.
 
 ### 4.3 Telegram update handler
 
@@ -166,6 +211,8 @@ For each private-chat update: resolve `TelegramBots` → AChat bot; resolve the 
 | `/start lnk_<token>` | Link (§2.2) |
 | `/start` | Record the bot chat; reply with a short hello (and `Bot.Greeting` if the timeline is empty) |
 | `/retry`, `/stop` | `RetryLastAsync` / `Stop` through the coordinator |
+| `/request` | Linked user without access: create an `AccessRequest` (§2.3); otherwise "you already have access" |
+| `callback_query` `ar:<id>:a\|r` | Owner check, then approve/reject via `AccessRequestService` (§2.3); `answerCallbackQuery` inline (Telegram expects it within seconds, so not via the outbox) |
 | `/unlink`, `/help` | As named |
 | Text | `ChatService.RunAsync(botId, userId, text, …)` with `Source = Telegram` |
 | Photo, voice, sticker, … | "I can only read text for now." (no turn) |
@@ -188,11 +235,18 @@ TelegramAccounts      UserId PK/FK (cascade) · TelegramUserId (unique) · Teleg
                       LinkedAt
 TelegramLinkTokens    Id · UserId FK · TokenHash (unique) · ExpiresAt · UsedAt?
 TelegramChats         (BotId, UserId) unique · ChatId · StartedAt · BlockedAt?
-TelegramOutbox        Id · BotId · ChatId · MessageId? FK · Kind (Echo|Reply|Notice) ·
-                      Text · Status (Pending|Sent|Dead) · Attempts · NextTryAt ·
+TelegramOutbox        Id · BotId · ChatId · MessageId? FK · AccessRequestId? FK ·
+                      Kind (Echo|Reply|Service) · Op (Send|Edit) · Text · ReplyMarkup? (json) ·
+                      EditsOutboxId? (the row whose sent message an Edit changes) ·
+                      Status (Pending|Sent|Dead) · Attempts · NextTryAt ·
                       TelegramMessageId? · LastFailure? · CreatedAt
 Messages              + Source (Web = 0 | Telegram = 1)
+AccessRequests        + Source (Web = 0 | Telegram = 1)
 ```
+
+The owner's Approve/Reject message is an outbox row with `AccessRequestId`; deciding the
+request (from either side) queues an `Edit` of that row's sent message. The `/request` rate
+limit reads the existing request's timestamp — no extra table.
 
 Sent outbox rows are pruned after a retention period (like the interaction log).
 
@@ -200,7 +254,8 @@ Sent outbox rows are pruned after a retention period (like the interaction log).
 
 | Endpoint | Who |
 |---|---|
-| `GET/PUT/DELETE /api/bots/{id}/telegram` (+ `POST …/telegram/enabled`) | Bot owner |
+| `GET/PUT/DELETE /api/bots/{id}/telegram` (+ `POST …/telegram/enabled`) | Bot owner only (not admins) |
+| Existing `…/share/requests/{rid}/approve\|reject` — now thin wrappers over `AccessRequestService`, which also queues the Telegram edits/notifications | Bot owner |
 | `GET /api/me/telegram`, `POST /api/me/telegram/link` (→ token + deep links), `DELETE /api/me/telegram` | Any user |
 | `BotDto.telegramUsername` (for "Open in Telegram") | Anyone with access |
 | Admin work screen lists dead outbox rows; retry / discard | System admin |
@@ -237,7 +292,10 @@ Sent outbox rows are pruned after a retention period (like the interaction log).
 - Link tokens are single-use, short-lived, hashed at rest; linking proves control of both
   accounts at once (signed into AChat to get the token, in Telegram to send it).
 - A leaked Telegram bot username is harmless: unlinked senders get a refusal and cost nothing
-  (no LLM call); linked senders without access get a refusal too.
+  (no LLM call). Linked senders without access can `/request` — like a leaked invite code, it
+  costs the owner at most a rejection, rate-limited to one per hour per user.
+- Approve/Reject buttons are authorised by who presses them (the linked owner), never by the
+  button's data; a forwarded or replayed callback from anyone else is answered "not allowed".
 - The access screen's existing notice (the creator can read the interaction log, §2.5) also
   applies to Telegram turns. New: the bot owner holds the Telegram token, i.e. could read
   updates through Telegram while polling is disabled — no new exposure beyond the log, but
@@ -254,18 +312,20 @@ Sent outbox rows are pruned after a retention period (like the interaction log).
 | T3 | **Account link.** Link tokens, deep links, `/start lnk_`, `/unlink`, Settings UI. | A user links in under a minute; conflicts refused. |
 | T4 | **Inbound turns.** Access rule, `Source`, coordinator runs, typing, outbox + sender, commands, non-text, offset-in-transaction. | A Telegram message produces a reply in Telegram and shows live on the web. |
 | T5 | **Outbound mirroring.** Echo of web turns, stopped partials, blocked-chat handling, 429/backoff, splitting + HTML formatting, admin dead-letter view. | A web turn appears in Telegram as echo + reply, in order, across a restart. |
-| T6 | **Verification + docs.** `scripts/e2e/mocktelegram.mjs` (getUpdates/sendMessage/getMe emulator with a request log) and `telegram.mjs` covering every row of §1 and §3; unit tests for access, linking, outbox ordering; fold this into `design.md` (§2.6 + §12a phase) and README. | Green build/test/tsc; e2e passes against the mock; one manual run with a real bot. |
+| T6 | **Access requests + service messages.** `AccessRequestService` extracted from `BotsController`; `/request`; owner notification with inline Approve/Reject; callback handling with owner check; message edit on decision (from either side); requester outcome message. | A `/request` (and a web invite-code request) reaches the owner in Telegram; tapping Approve grants access and the requester can chat at once; deciding on the web updates the Telegram message. |
+| T7 | **Verification + docs.** `scripts/e2e/mocktelegram.mjs` (getUpdates/sendMessage/editMessageText/answerCallbackQuery/getMe emulator with a request log) and `telegram.mjs` covering every row of §1, §2.3 and §3; unit tests for access, linking, outbox ordering; fold this into `design.md` (§2.6 + §12a phase) and README. | Green build/test/tsc; e2e passes against the mock; one manual run with a real bot. |
 
 ---
 
-## 8. Open questions
+## 8. Decisions (2026-12-21)
 
-- **Q1 — echo style.** Quote the web user's message in Telegram (proposed), or send only the
-  bot's replies (less noise, but the Telegram chat then reads as a monologue)?
-- **Q2 — messages during a run.** Refuse (proposed, matches the web), or queue them and answer
-  together once the run ends (more natural in Telegram, where people send bursts)?
-- **Q3 — access requests from Telegram.** Should a linked user without access be able to send
-  `/request` to create an `AccessRequest` (the bot's username then acts like a public invite
-  code — still approval-gated), or must they use the invite code on the web (proposed)?
-- **Q4 — who may link bots.** Any bot owner (proposed), or system admins only?
-- **Q5 — streaming in Telegram** — confirm "send when complete" for v1.
+1. **Echo** — web-originated user messages are quoted into Telegram (§3.1).
+2. **Messages during a run** — refused, identically on web and Telegram; Stop/Retry act on
+   the one run whatever side started it (§4.2).
+3. **Access requests from Telegram** — yes, `/request`; plus service messages: the owner
+   receives every pending request in Telegram with Approve/Reject buttons (§2.3).
+4. **Who links bots** — exactly the bot's owner (§2.1).
+5. **Streaming** — replies are sent to Telegram when complete, with a typing indicator (§3.2).
+
+Still open: nothing blocking. Minor, decide during implementation: the exact wording/markers
+of service messages, and whether removing a bot link should tell its linked users.

@@ -7,6 +7,9 @@
 //   • chat turns whose last user message carries [[trait:TEXT]], [[retire:ID]] and/or
 //     [[remember:TEXT]] → a turn envelope JSON that adds / retires that trait or
 //     remembers that text (§4.7)
+//   • chat turns with tools offered whose last user message carries [[tool:NAME {json}]]
+//     → a tool call (unless tool_choice is "none"); a request ending in tool results →
+//     an envelope whose reply is "[mock:tool] <results>" (MCP, docs/mcp-book.md §3.3)
 //   • summary requests    → a fixed summary sentence
 //   • anything else (chat)→ an echo-style reply
 //
@@ -81,6 +84,8 @@ const server = http.createServer((req, res) => {
       url: req.url,
       model: parsed.model || null,
       stream: !!parsed.stream,
+      tools: (parsed.tools || []).map(t => t.function?.name || t.name),
+      toolChoice: parsed.tool_choice ?? null,
       messages: (parsed.messages || []).map(m => ({ role: m.role, chars: (m.content || '').length, head: (m.content || '').slice(0, 2000) })),
     }) + '\n', () => {})
 
@@ -131,6 +136,34 @@ const server = http.createServer((req, res) => {
           usage: { prompt_tokens: promptTokens, completion_tokens: parsed.max_tokens || 1024, total_tokens: promptTokens + (parsed.max_tokens || 1024) },
         }))
       }
+      // MCP tools (docs/mcp-book.md §3.3): a [[tool:NAME {json}]] marker in the user's message
+      // makes the model call that tool (when it is offered and tool_choice isn't "none"); a
+      // request ending in tool results is answered with an envelope quoting them.
+      const msgs = parsed.messages || []
+      const offered = (parsed.tools || []).map(t => t.function?.name || t.name)
+      if (kind === 'chat' && msgs.length && msgs[msgs.length - 1].role === 'tool') {
+        const results = []
+        for (let i = msgs.length - 1; i >= 0 && msgs[i].role === 'tool'; i--) results.unshift(msgs[i].content || '')
+        return answer(JSON.stringify({ reply: '[mock:tool] ' + results.join(' | '), mood: null }))
+      }
+      const lastUser = [...msgs].reverse().find(m => m.role === 'user')?.content || ''
+      const toolMarker = lastUser.match(/\[\[tool:([A-Za-z0-9_-]+)\s*(\{.*?\})?\]\]/)
+      if (kind === 'chat' && toolMarker && offered.includes(toolMarker[1]) && parsed.tool_choice !== 'none') {
+        const call = { id: 'call_' + Date.now(), type: 'function', function: { name: toolMarker[1], arguments: toolMarker[2] || '{}' } }
+        if (!parsed.stream) {
+          res.writeHead(200, { 'content-type': 'application/json' })
+          return res.end(JSON.stringify({
+            choices: [{ message: { role: 'assistant', content: null, tool_calls: [call] }, finish_reason: 'tool_calls' }],
+            usage: { prompt_tokens: 40, completion_tokens: 10, total_tokens: 50 },
+          }))
+        }
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        res.write('data: ' + JSON.stringify({ choices: [{ delta: { role: 'assistant', tool_calls: [{ index: 0, ...call }] }, index: 0 }] }) + '\n\n')
+        res.write('data: ' + JSON.stringify({ choices: [{ delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 40, completion_tokens: 10, total_tokens: 50 } }) + '\n\n')
+        res.write('data: [DONE]\n\n')
+        return res.end()
+      }
+
       let reply
       if (kind === 'evolution') reply = CONSOLIDATED
       else if (kind === 'summary') reply = SUMMARY_TEXT
@@ -144,7 +177,9 @@ const server = http.createServer((req, res) => {
           ? JSON.stringify({ reply: `[mock:envelope] noted`, mood: null, memories: remembers, traits: { add: adds, retire: retires } })
           : `[mock:${kind}] You said: ${text.slice(0, 120)}`
       }
+      return answer(reply)
 
+      function answer(reply) {
       if (!parsed.stream) {
         res.writeHead(200, { 'content-type': 'application/json' })
         return res.end(JSON.stringify({
@@ -170,7 +205,7 @@ const server = http.createServer((req, res) => {
           clearInterval(timer)
         }
       }, pace)
-      return
+      }
     }
 
     res.writeHead(404)

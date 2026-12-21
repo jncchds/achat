@@ -171,7 +171,7 @@ message. A run is one per (bot, user) across transports, refused identically on 
 Telegram — the same code path as the web. Delivery goes through a durable outbox. Full
 design, data model, config and verification: [`docs/telegram.md`](telegram.md).
 
-### 2.7 MCP connections, life canon and the bot's book `[OPEN — direction decided; spec in docs/mcp-book.md]`
+### 2.7 MCP connections, life canon and the bot's book `[OPEN — direction decided; MCP connections implemented; spec in docs/mcp-book.md]`
 
 Bots get MCP connections, attached to the **bot** by its owner (every conversation, owner's
 credentials, per-tool allow-list, off for non-owners by default) or to a **conversation** by

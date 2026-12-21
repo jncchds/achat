@@ -47,6 +47,16 @@ reachable from the envelope. A reply that isn't valid JSON is still delivered as
 text and has no side effects. Two slow background passes remain on the durable work
 queue: rolling summaries, and consolidation of the trait list when it grows long.
 
+**Tools (MCP).** A bot can use tools from MCP servers ([docs/mcp-book.md](docs/mcp-book.md)
+§3). The bot's owner adds a connection for the bot (used in every conversation they open
+it to, with their credentials), or any user adds one for their own conversation only.
+Tools are offered only once switched on; tools that may change or delete things are never
+offered in other people's conversations. When tools are in scope the model may call them
+for up to `Mcp__MaxToolRounds` rounds before it answers with the envelope; the chat shows
+"looking at …" meanwhile, the timeline keeps only the turns, and every call (arguments,
+result, timing) is in the interaction log. Header values (e.g. a bearer token) are
+encrypted like API keys and never shown again.
+
 ## Configuration
 
 All settings live in `appsettings.json` and are overridable by environment variable
@@ -100,6 +110,11 @@ with the `ACHAT_` prefix and .NET nested-key convention (`ACHAT_Section__Key`):
 | `Telegram__SendTickMs` | `1000` | Outbox sender pass interval |
 | `Telegram__MaxAttempts` | `8` | Failed sends before an outbox row is dead (Admin → Telegram delivery) |
 | `Telegram__OutboxRetentionDays` | `7` | Sent/dead outbox rows are kept this long |
+| `Mcp__MaxToolRounds` | `3` | Rounds of tool calls in one turn before the model must answer; `0` turns tools off |
+| `Mcp__ToolTimeoutSeconds` | `20` | One tool call, connecting included |
+| `Mcp__MaxToolResultChars` | `8000` | A longer tool result is cut (marked) before it reaches the model |
+| `Mcp__RefreshTimeoutSeconds` | `30` | Listing a server's tools |
+| `Mcp__AllowConversationConnections` | `true` | Whether users may add connections for their own conversation (the server makes those requests from inside the container) |
 
 ## Development workflow
 
@@ -182,6 +197,16 @@ scripts/e2e/mocktelegram.mjs`, port 18998) plus the mock LLM, on an instance sta
 -e ACHAT_Telegram__PollTimeoutSeconds=1 -e ACHAT_Telegram__ReconcileSeconds=1
 -e ACHAT_Telegram__SendTickMs=200` (details in the script header). `SHOTS=<dir>` saves
 screenshots from `telegram-ui.mjs`.
+
+**MCP connections.** `mcp.mjs` (API level: tool listing with an encrypted bearer, allow-list,
+a turn that calls a tool through the real MCP client, the interaction log, and the scope
+rules for shared users and users' own connections) runs against the mock MCP server
+(`node scripts/e2e/mockmcp.mjs`, port 18997; requires `Authorization: Bearer e2e-token`,
+logs calls, `GET /_log`) plus the mock LLM, which calls a tool when the user's message
+carries `[[tool:NAME {json}]]`. The instance needs `--add-host host.docker.internal:host-gateway`
+(the compose stack has it). `mcp-ui.mjs` checks the same in the browser: the Connections
+page (add, list tools, switch one on) and the "used 1 tool" footer on a reply; `SHOTS=<dir>`
+saves screenshots.
 
 Other scripts: `detached-chat.mjs` and `hub-reattach.mjs` (a run survives the page
 leaving / re-attaches mid-reply; `ACHAT_BASE`, `PRESET_ID`, and for `hub-reattach` `MOCK=1`
@@ -268,6 +293,12 @@ src/
   live into every open tab), one reply at a time across both, unlinked Telegram users
   refused, `/request` + owner Approve/Reject buttons in Telegram, durable delivery with
   an admin dead-letter view — see [`docs/telegram.md`](docs/telegram.md)
+- **MCP connections (§2.7, step 1 of [`docs/mcp-book.md`](docs/mcp-book.md))** ✅ bot-level
+  (owner) and conversation-level (user) connections to MCP servers, encrypted headers,
+  per-tool allow-list, destructive tools never offered to others, tool rounds before the
+  envelope, calls in the interaction log, a Connections page per bot. Next in that plan:
+  standing context from resources, the bot's life canon, the workshop, and writing a book
+  in abook
 
 ## Backing up
 

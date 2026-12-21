@@ -376,11 +376,20 @@ Abook is a separate project; these are requests to it, not AChat work:
 
 Each step leaves the app runnable and green (`dotnet build`, `dotnet test`, `tsc`).
 
-1. **MCP connections** — data, encrypted headers, tool/resource discovery, grants, bot and
+1. ✅ **MCP connections** — data, encrypted headers, tool discovery, grants, bot and
    conversation scopes, the UI, tool rounds before the envelope through Allm, audit on the
    interaction. *Done when* a bot with a granted read-only tool uses it in a turn, the call
-   is in the log, and a non-owner cannot reach a tool the owner did not open to them. Needs a
-   mock MCP server in `scripts/e2e/` (like `mockllm.mjs`).
+   is in the log, and a non-owner cannot reach a tool the owner did not open to them.
+   Verified by `McpTests` and `scripts/e2e/mcp.mjs` against `mockmcp.mjs`.
+   *As built:* grants are a `text[]` of allowed tool names on the connection
+   (`AllowedTools`) rather than a `McpToolGrant` table; resource listing and grants move to
+   step 2 with the resource block. Every round streams (the reply is live even when tools
+   are offered); a round that ends in tool calls is answered and the model goes again, and
+   past `Mcp:MaxToolRounds` the request sends `tool_choice: none`. Text a model writes
+   beside its tool calls has already been shown, and is noted (`ToolRoundText`). Tools a
+   server lists without annotations count as possibly destructive (MCP's default), so they
+   are never offered to non-owners. Users' own connections make the server send requests
+   to addresses they choose: `Mcp:AllowConversationConnections` turns that off.
 2. **Resources as standing context** — grant flag, cache, prompt block, budget.
 3. **Canon** — table, versions, viewer with history/revert, the `canon` envelope field in the
    owner's conversation, "your life" prompt block, guardrails.

@@ -23,7 +23,7 @@ with pgvector + any other supporting services). Not a SaaS; no hosted multi-tena
 ### 1.3 Non-goals `[PROPOSED]`
 
 - No hosted or cloud offering, no billing, no tenancy beyond per-user data ownership.
-- No tool calling or function calling (§4.6).
+- No tool calling or function calling (§4.6) — *being revisited for MCP connections (§2.7).*
 - No proactive/unprompted messaging (§2.3).
 - No group chats — every conversation is one user and one bot (§2.3).
 - No voice input or output.
@@ -170,6 +170,23 @@ message. A run is one per (bot, user) across transports, refused identically on 
 `/request` asks for access from Telegram, and the owner approves or rejects with buttons in
 Telegram — the same code path as the web. Delivery goes through a durable outbox. Full
 design, data model, config and verification: [`docs/telegram.md`](telegram.md).
+
+### 2.7 MCP connections, life canon and the bot's book `[OPEN — direction decided; spec in docs/mcp-book.md]`
+
+Bots get MCP connections, attached to the **bot** by its owner (every conversation, owner's
+credentials, per-tool allow-list, off for non-owners by default) or to a **conversation** by
+its user (only for themselves). Tool rounds run before the §4.7 envelope through Allm's tool
+loop; granted resources can be injected as standing context. On top of that, a bot can
+**live a book**: AChat is the source of truth for her life — a bot-level, versioned
+**canon** (events, decisions, people, places, in-story dates; settled or proposed) — and a
+durable `BookSync` job writes it into an abook **Interactive** book over abook's MCP
+server, applying abook's proposals by an auto-apply policy and turning the rest into **book
+questions** the bot raises with the owner. `[DECIDED]` authoring happens both in character
+in the owner's normal chat and in an owner-only **workshop** (option C). `[DECIDED]` what
+anyone but the owner tells the bot never reaches canon, the workshop or the book — enforced
+by construction (only the owner's conversation, workshop and hand edits write canon; BookSync
+reads canon only). Full design, open questions and delivery plan:
+[`docs/mcp-book.md`](mcp-book.md).
 
 ### 2.3 Conversation shape `[DECIDED]`
 
@@ -1514,7 +1531,8 @@ Telegram, durable delivery. See §2.6 and [`docs/telegram.md`](telegram.md) §7.
 
 ### Later, explicitly not v1
 
-Tool calling — `remember(...)` first, then reminders (§4.6). Proactive messaging (§2.3).
+Tool calling — `remember(...)` first, then reminders (§4.6); now planned as MCP connections
+and the bot's book (§2.7, [`docs/mcp-book.md`](mcp-book.md) §10). Proactive messaging (§2.3).
 Group chats. Character-card import. Anything in §1.3.
 
 `[OPEN]` — is this ordering right for how you want to work? The main alternative is pulling
@@ -1661,3 +1679,5 @@ dead schema and e2e scripts were cleaned up in T4.
 7. Tuning the ranking, envelope (`Turn:*`) and consolidation constants against real conversations — all
    currently first guesses, all in config.
 8. ~~Admin user management beyond creation (disable / reset / delete)~~ — *resolved in Phase 8* (§7.4).
+9. MCP connections and the bot's book (§2.7) — in-story time, workshop shape, auto-apply
+   reliability, memories vs canon, book links per bot. ([`docs/mcp-book.md`](mcp-book.md) §9)

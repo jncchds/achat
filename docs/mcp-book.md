@@ -381,6 +381,13 @@ Each step leaves the app runnable and green (`dotnet build`, `dotnet test`, `tsc
    interaction. *Done when* a bot with a granted read-only tool uses it in a turn, the call
    is in the log, and a non-owner cannot reach a tool the owner did not open to them.
    Verified by `McpTests` and `scripts/e2e/mcp.mjs` against `mockmcp.mjs`.
+   *Live check* (`scripts/e2e/mcp-live.mjs`, 2026-12-21, a real abook with an empty user, 12
+   read-only tools allowed): Gemma 4 31B (Google AI Studio) called `list_books`, got `[]` and
+   answered in a valid envelope (but took ~2 min, one 503 first); Nemotron 3.5 Super (OpenRouter
+   free) did the same in 14 s but answered the last round in plain text (`EnvelopeInvalid`,
+   reply shown through the plain-text fallback). Found: Allm retries a 429 that carries
+   `Retry-After` without counting it, so an upstream-overloaded model (free GLM 5.3) hangs
+   the turn indefinitely — fix in the next Allm release.
    *As built:* grants are a `text[]` of allowed tool names on the connection
    (`AllowedTools`) rather than a `McpToolGrant` table; resource listing and grants move to
    step 2 with the resource block. Every round streams (the reply is live even when tools

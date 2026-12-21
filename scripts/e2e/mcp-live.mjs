@@ -9,17 +9,20 @@
 //   ABOOK_MCP_URL=https://…/mcp     the MCP server (abook's here; any server works)
 //   ABOOK_TOKEN=…                   its bearer token
 //   GOOGLE_KEY=…                    a Google AI Studio key (free tier is enough)
-// Optional env: MODEL (default gemini-2.5-flash), TOOLS (comma list to allow; default:
-// every tool the server marks read-only, at most 12), QUESTION.
+//   OPENROUTER_KEY=…                or an OpenRouter key, with PROVIDER=openrouter
+// Optional env: PROVIDER (google, default, or openrouter), MODEL (default gemini-2.5-flash
+// on google, z-ai/glm-5.3:free on openrouter), TOOLS (comma list to allow; default: every
+// tool the server marks read-only, at most 12), QUESTION.
 import fs from 'node:fs'
 
 const BASE = process.env.ACHAT_BASE || 'http://localhost:5001'
 const env = Object.fromEntries(fs.readFileSync(process.env.KEYFILE, 'utf8').split('\n')
   .map(l => l.match(/^\s*([A-Z_]+)\s*=\s*(.*)\s*$/)).filter(Boolean).map(m => [m[1], m[2]]))
-const MODEL = process.env.MODEL || 'gemini-2.5-flash'
+const OPENROUTER = (process.env.PROVIDER || '').toLowerCase() === 'openrouter'
+const MODEL = process.env.MODEL || (OPENROUTER ? 'z-ai/glm-5.3:free' : 'gemini-2.5-flash')
 const QUESTION = process.env.QUESTION ||
   'Hey! Can you look up which books I have in abook and tell me their titles? Just the titles, briefly.'
-const secrets = [env.ABOOK_TOKEN, env.GOOGLE_KEY].filter(Boolean)
+const secrets = [env.ABOOK_TOKEN, env.GOOGLE_KEY, env.OPENROUTER_KEY].filter(Boolean)
 
 async function api(path, opts = {}) {
   const res = await fetch(BASE + path, {
@@ -37,7 +40,7 @@ async function chat(token, botId, message) {
   const sigtest = fileURLToPath(new URL('./sigtest.mjs', import.meta.url))
   const out = await new Promise(resolve => {
     const p = spawn('node', [sigtest, token, String(botId), message],
-      { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ACHAT_BASE: BASE } })
+      { stdio: ['ignore', 'pipe', 'pipe'], env: { SIGTEST_TIMEOUT_MS: '300000', ...process.env, ACHAT_BASE: BASE } })  // free models can be slow
     let data = ''
     p.stdout.on('data', d => data += d)
     p.stderr.on('data', d => data += d)
@@ -56,8 +59,12 @@ const check = (ok, label, extra = '') => {
 
 const owner = (await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ username: 'admin', password: 'admin' }) })).token
 const preset = await api('/api/presets', { method: 'POST', token: owner, body: JSON.stringify({
-  name: 'Gemini live ' + Date.now().toString(36), provider: 'GoogleAIStudio', baseEndpoint: '',
-  apiKey: env.GOOGLE_KEY, generationModel: MODEL, utilityModel: MODEL, temperature: 0.7 }) })
+  name: 'MCP live ' + Date.now().toString(36),
+  ...(OPENROUTER
+    ? { provider: 'OpenAICompatible', baseEndpoint: 'https://openrouter.ai/api/v1', apiKey: env.OPENROUTER_KEY }
+    : { provider: 'GoogleAIStudio', baseEndpoint: '', apiKey: env.GOOGLE_KEY }),
+  generationModel: MODEL, utilityModel: MODEL, temperature: 0.7 }) })
+console.log('model:', OPENROUTER ? 'OpenRouter' : 'Google AI Studio', MODEL)
 const bot = await api('/api/bots', { method: 'POST', token: owner, body: JSON.stringify({
   name: 'Reader', presetId: preset.id,
   corePersona: 'A warm, curious friend who loves hearing about the user\'s writing and keeps track of their books.' }) })

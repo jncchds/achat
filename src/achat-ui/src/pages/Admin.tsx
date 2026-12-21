@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import {
   apiError, createUser, deleteUser, listUsers, resetUserPassword, setUserActive,
   listWork, retryWork, discardWork, getStoredUser, type User, type WorkItem,
+  listTelegramOutbox, retryTelegramOutbox, discardTelegramOutbox, type TelegramOutboxRow,
 } from '../api'
 
 export default function Admin() {
@@ -11,11 +12,13 @@ export default function Admin() {
   const [busy, setBusy] = useState(false)
   const [nu, setNu] = useState({ username: '', displayName: '', password: '' })
   const [work, setWork] = useState<WorkItem[]>([])
+  const [outbox, setOutbox] = useState<TelegramOutboxRow[]>([])
   const selfId = getStoredUser()?.id ?? null
 
   const load = useCallback(() => {
     listUsers().then(setUsers).catch(e => setError(apiError(e)))
     listWork().then(setWork).catch(() => { /* work list is best-effort on this page */ })
+    listTelegramOutbox().then(setOutbox).catch(() => { /* best-effort, like the work list */ })
   }, [])
   useEffect(() => { load() }, [load])
 
@@ -229,6 +232,60 @@ export default function Admin() {
                         >
                           Discard
                         </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+      <h3 style={{ marginTop: '2rem', marginBottom: '0.75rem' }}>Telegram delivery</h3>
+      <p className="hint" style={{ marginTop: 0 }}>
+        Messages to Telegram go through an outbox: in order per chat, retried with backoff, and
+        dead-lettered here when Telegram keeps refusing them. A blocked bot drops its chat's queue.
+      </p>
+      {outbox.length === 0
+        ? <p className="hint">Nothing waiting or failed — Telegram delivery is clear.</p>
+        : (
+          <div className="table-wrap">
+            <table className="data">
+              <thead>
+                <tr>
+                  <th>Kind</th>
+                  <th>Bot</th>
+                  <th>Status</th>
+                  <th>Attempts</th>
+                  <th>Next try</th>
+                  <th>Last failure</th>
+                  <th aria-label="Actions" />
+                </tr>
+              </thead>
+              <tbody>
+                {outbox.map(o => (
+                  <tr key={o.id}>
+                    <td className="mono">{o.kind}{o.op === 'Edit' ? ' (edit)' : ''}</td>
+                    <td>{o.botName}</td>
+                    <td>
+                      {o.status === 'Dead'
+                        ? <span className="pill danger">dead</span>
+                        : <span className="pill neutral">pending</span>}
+                    </td>
+                    <td>{o.attempts}</td>
+                    <td>{new Date(o.nextTryAt).toLocaleString()}</td>
+                    <td className="mono" style={{ maxWidth: '26rem', overflowWrap: 'anywhere' }}>
+                      {o.lastFailure ?? '—'}
+                    </td>
+                    <td>
+                      <div className="row" style={{ justifyContent: 'flex-end', gap: '0.25rem' }}>
+                        <button className="btn-ghost" onClick={async () => {
+                          try { await retryTelegramOutbox(o.id); load() } catch (err) { setError(apiError(err)) }
+                        }}>Retry</button>
+                        <button className="btn-danger" onClick={async () => {
+                          if (!window.confirm('Discard this Telegram message?')) return
+                          try { await discardTelegramOutbox(o.id); load() } catch (err) { setError(apiError(err)) }
+                        }}>Discard</button>
                       </div>
                     </td>
                   </tr>

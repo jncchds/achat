@@ -9,6 +9,7 @@ import Presets from './pages/Presets'
 import Admin from './pages/Admin'
 import Interactions from './pages/Interactions'
 import Access from './pages/Access'
+import Telegram from './pages/Telegram'
 import { AuthProvider, useAuth } from './hooks/useAuth'
 
 function Protected() {
@@ -24,6 +25,7 @@ function Protected() {
         <Route path="/bots/:botId/settings" element={<BotSettings />} />
         <Route path="/presets" element={<Presets />} />
         <Route path="/access" element={<Access />} />
+        <Route path="/telegram" element={<Telegram />} />
         <Route path="/admin" element={<Admin />} />
         <Route path="/admin/interactions" element={<Interactions />} />
         <Route path="*" element={<Navigate to="/bots" replace />} />

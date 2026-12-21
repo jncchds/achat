@@ -68,6 +68,8 @@ export interface Bot {
   sharedBy: string | null
   suspended: boolean
   maxInteractions: number | null
+  /** The linked Telegram bot's @username (single-bot reads only). */
+  telegramUsername?: string | null
 }
 
 export interface BotInput {
@@ -433,5 +435,50 @@ export const listUsers = () => http.get<User[]>('/api/admin/users').then(r => r.
 export const listInteractions = (params: { botId?: number; userId?: number; failed?: boolean; purpose?: string; take?: number }) =>
   http.get<Interaction[]>('/api/interactions', { params }).then(r => r.data)
 export const getInteraction = (id: number) => http.get<InteractionDetail>(`/api/interactions/${id}`).then(r => r.data)
+
+// ── Telegram bridge (docs/telegram.md) ──────────────────────────────────────────
+export interface TelegramBotLink {
+  serverEnabled: boolean
+  linked: boolean
+  username: string | null
+  url: string | null
+  enabled: boolean
+  lastError: string | null
+  lastErrorAt: string | null
+  linkedAt: string | null
+}
+export interface TelegramBotRef { botId: number; botName: string; username: string; url: string }
+export interface TelegramAccount {
+  serverEnabled: boolean
+  linked: boolean
+  telegramUsername: string | null
+  telegramName: string | null
+  linkedAt: string | null
+  bots: TelegramBotRef[]
+}
+export interface TelegramLinkStart { expiresAt: string; links: TelegramBotRef[] }
+export interface TelegramOutboxRow {
+  id: number
+  botId: number
+  botName: string | null
+  kind: 'Echo' | 'Reply' | 'Service'
+  op: 'Send' | 'Edit'
+  status: 'Pending' | 'Sent' | 'Dead'
+  attempts: number
+  nextTryAt: string
+  lastFailure: string | null
+  createdAt: string
+}
+export const getBotTelegram = (botId: number) =>
+  http.get<TelegramBotLink>(`/api/bots/${botId}/telegram`).then(r => r.data)
+export const setBotTelegram = (botId: number, body: { token?: string; enabled?: boolean }) =>
+  http.put<TelegramBotLink>(`/api/bots/${botId}/telegram`, body).then(r => r.data)
+export const removeBotTelegram = (botId: number) => http.delete(`/api/bots/${botId}/telegram`)
+export const getMyTelegram = () => http.get<TelegramAccount>('/api/me/telegram').then(r => r.data)
+export const startTelegramLink = () => http.post<TelegramLinkStart>('/api/me/telegram/link').then(r => r.data)
+export const unlinkTelegram = () => http.delete('/api/me/telegram')
+export const listTelegramOutbox = () => http.get<TelegramOutboxRow[]>('/api/admin/telegram/outbox').then(r => r.data)
+export const retryTelegramOutbox = (id: number) => http.post(`/api/admin/telegram/outbox/${id}/retry`)
+export const discardTelegramOutbox = (id: number) => http.delete(`/api/admin/telegram/outbox/${id}`)
 
 export { http }

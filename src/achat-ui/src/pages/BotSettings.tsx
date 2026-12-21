@@ -2,9 +2,9 @@ import { useCallback, useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import {
   addDirective, apiError, approveRequest, deleteDirective, addTrait, editTrait, retireTrait, getBot,
-  getBotShare, getBotUsage, listDirectives, listPersonaVersions, regenerateInvite,
+  getBotShare, getBotUsage, getBotTelegram, setBotTelegram, removeBotTelegram, listDirectives, listPersonaVersions, regenerateInvite,
   rejectRequest, revertPersona, revokeAccess, updateBot, updateBotSettings, updateDirective,
-  type Trait, type Bot, type BotShare, type BotUsage, type Directive, type PersonaVersion,
+  type Trait, type Bot, type BotShare, type BotUsage, type Directive, type PersonaVersion, type TelegramBotLink,
 } from '../api'
 
 const SOURCE_LABEL: Record<string, { text: string; cls: string }> = {
@@ -28,6 +28,74 @@ function MemberRow({ label, sub, tag, since, action }: {
         {since && <span className="hint"> · since {since}</span>}
       </div>
       {action}
+    </div>
+  )
+}
+
+// ── Telegram (docs/telegram.md §2.1) — owner-only: link this bot to a Telegram bot ─
+function TelegramSection({ bot }: { bot: number }) {
+  const [link, setLink] = useState<TelegramBotLink | null>(null)
+  const [token, setToken] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const load = useCallback(() => {
+    getBotTelegram(bot).then(setLink).catch(e => setError(apiError(e)))
+  }, [bot])
+  useEffect(() => { load() }, [load])
+
+  const run = async (fn: () => Promise<unknown>) => {
+    setBusy(true); setError('')
+    try { await fn(); setToken(''); load() } catch (e) { setError(apiError(e)) } finally { setBusy(false) }
+  }
+
+  if (!link) return null
+
+  return (
+    <div className="card" style={{ marginTop: '1.5rem' }}>
+      <h3 style={{ marginTop: 0 }}>Telegram</h3>
+      <p className="hint">
+        Connect this bot to a Telegram bot of its own (create one with @BotFather and paste its token).
+        People who linked their Telegram account and can talk to this bot then chat with it there too —
+        the same conversation as on the web. Unlinked Telegram users get a polite refusal; access requests
+        reach you in Telegram with Approve / Reject buttons once you've started the bot yourself.
+      </p>
+      {!link.serverEnabled && <p className="hint">Telegram is turned off on this server.</p>}
+      {error && <p className="error-msg" role="alert">{error}</p>}
+
+      {link.linked && (
+        <div className="row" style={{ gap: '0.75rem', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap' }}>
+          <a href={link.url ?? '#'} target="_blank" rel="noreferrer"><b>@{link.username}</b></a>
+          {link.enabled
+            ? <span className="pill accent">on</span>
+            : <span className="pill">off</span>}
+          <button className="btn-ghost btn-sm" disabled={busy || !link.serverEnabled}
+            onClick={() => run(() => setBotTelegram(bot, { enabled: !link.enabled }))}>
+            {link.enabled ? 'Turn off' : 'Turn on'}
+          </button>
+          <button className="btn-ghost btn-sm" disabled={busy}
+            onClick={() => run(() => removeBotTelegram(bot))}>
+            Disconnect
+          </button>
+        </div>
+      )}
+      {link.linked && link.lastError && (
+        <p className="error-msg">
+          {link.lastError}
+          {link.lastErrorAt && <span className="hint"> · {new Date(link.lastErrorAt).toLocaleString()}</span>}
+        </p>
+      )}
+
+      <form className="row" style={{ alignItems: 'flex-end', gap: '0.75rem' }}
+        onSubmit={e => { e.preventDefault(); if (token.trim()) void run(() => setBotTelegram(bot, { token: token.trim() })) }}>
+        <label style={{ flex: 1 }}>{link.linked ? 'Replace the token' : 'Bot token from @BotFather'}
+          <input type="password" autoComplete="off" value={token} onChange={e => setToken(e.target.value)}
+            placeholder={link.linked ? 'leave empty to keep the current token' : '123456789:ABC…'} />
+        </label>
+        <button className="btn-primary" disabled={busy || !token.trim() || !link.serverEnabled}>
+          {busy ? 'Checking…' : link.linked ? 'Replace' : 'Connect'}
+        </button>
+      </form>
     </div>
   )
 }
@@ -593,6 +661,7 @@ export default function BotSettings() {
 
       {botRow.isOwner && <UsageSection bot={bot} />}
       {botRow.isOwner && <SharingSection bot={bot} name={botRow.name} />}
+      {botRow.isOwner && <TelegramSection bot={bot} />}
     </div>
   )
 }

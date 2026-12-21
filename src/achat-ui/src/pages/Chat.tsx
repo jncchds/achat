@@ -263,6 +263,10 @@ export default function Chat() {
       <div className="chat-toolbar">
         <span className="hint">{bot.name}</span>
         {mood && <span className="chat-mood" title="How they feel right now">{mood}</span>}
+        {bot.telegramUsername && (
+          <a href={`https://t.me/${bot.telegramUsername}`} target="_blank" rel="noreferrer" className="btn-ghost btn-sm"
+            title="The same conversation, in Telegram (link your account under Telegram first)">✈ Telegram</a>
+        )}
         <Link to={`/bots/${id}/memories`} className="btn-ghost btn-sm">🧠 Memories</Link>
         <Link to={`/bots/${id}/settings`} className="btn-ghost btn-sm">⚙️ Personality</Link>
       </div>
